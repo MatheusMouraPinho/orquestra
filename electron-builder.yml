@@ -1,0 +1,29 @@
+appId: com.orquestra.app
+productName: Orquestra
+directories:
+  output: dist
+  buildResources: build
+# Usa o Electron já instalado em node_modules (não baixa de novo)
+electronDist: node_modules/electron/dist
+files:
+  - out/**
+  - package.json
+  # O Claude Code e o Codex não vão no app: ele usa os instalados no PC (ou baixa na hora, se faltar)
+  - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"
+  - "!node_modules/@openai/**"
+win:
+  target:
+    # instalador
+    - target: nsis
+      arch: [x64]
+    # versão portátil: descompacta e abre o Orquestra.exe, sem instalar
+    - target: zip
+      arch: [x64]
+  artifactName: ${productName}-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: Orquestra
+  artifactName: ${productName}-Setup-${version}.${ext}

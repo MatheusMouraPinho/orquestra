@@ -1,0 +1,17 @@
+# dependências e builds
+node_modules/
+out/
+dist/
+
+# logs e arquivos locais
+*.log
+.env
+.env.*
+*.local.json
+
+# dados do app (conversas, logins das contas) nunca entram no repositório
+dados/
+codex-accounts/
+conversations/
+accounts.json
+settings.json

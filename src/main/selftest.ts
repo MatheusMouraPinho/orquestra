@@ -1,0 +1,293 @@
+import { app } from 'electron'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import type { Conversation, ConversationMeta, NewConversationInput, SubagentConfig } from '../shared/types'
+import { createConversation, flushAll, getConversation } from './store/conversations'
+import { emit } from './bus'
+import { getSession, onMetaChanged } from './sessions'
+import { listAccounts, refreshAll, setLimited, switchAccount } from './codex/accounts'
+import { refreshClaudeUsage } from './claude/usage'
+import { writeBuggyProject } from './selftestProject'
+import { ClaudeSession } from './claude/claudeSession'
+import { downloadRuntime, refreshRuntime, runtimeStatus } from './runtime'
+import { getClaudeUsage } from './claude/usage'
+import { listCodexModels } from './codex/accounts'
+
+/** Limites do Claude agora (para medir quanto um teste gastou). */
+async function claudeLimits(): Promise<unknown> {
+  const u = await refreshClaudeUsage().catch(() => null)
+  return u ? { fiveHour: u.fiveHour?.usedPercent ?? null, sevenDay: u.sevenDay?.usedPercent ?? null, extra: u.extra.map((e) => [e.label, e.window.usedPercent]) } : null
+}
+
+const SUB_OFF: SubagentConfig = { enabled: false, preset: 'gpt', gptModels: [], gptAccountId: null, gptEffort: null }
+
+/**
+ * Autoteste sem interface (diagnóstico). Uso:
+ *   ORQUESTRA_SELFTEST=claude|codex|claude-gpt|fallback|switch|ultracode  ORQUESTRA_SELFTEST_OUT=resultado.json  electron .
+ * Permissões são aprovadas automaticamente neste modo.
+ *
+ *  claude     Claude (haiku) em Auto mode usando uma ferramenta
+ *  codex      conversa GPT criando um arquivo
+ *  claude-gpt Claude delegando para subagente GPT com raciocínio "Auto" (tem que ficar em Alto ou mais)
+ *  fallback   primeira conta "no limite": a conversa GPT tem que ir para a próxima
+ *  switch     alterna um e-mail para o outro tipo de conta, usa e volta
+ *  ultracode  abre com "Subagentes: Claude" (ultracode), desliga e religa ao vivo; confere no registro do Claude Code
+ *  ultracode-real  Opus 5.5 + Subagentes Claude corrigindo um projeto com bugs e escrevendo testes (gasta de verdade)
+ *  background subagente Claude em segundo plano: o card acompanha e o Claude responde sozinho quando ele termina
+ */
+export async function runSelfTest(kind: string): Promise<void> {
+  const out = process.env.ORQUESTRA_SELFTEST_OUT ?? join(app.getPath('userData'), `selftest-${kind}.json`)
+  if (kind === 'runtime') return runtimeSelfTest(out)
+  const cwd = 'D:\\Orquestra\\teste-proj'
+  mkdirSync(cwd, { recursive: true })
+  writeFileSync(join(cwd, 'a.txt'), 'arquivo a\n')
+  writeFileSync(join(cwd, 'b.txt'), 'arquivo b\n')
+  writeFileSync(join(cwd, 'notas.md'), '# notas\n')
+
+  const result: Record<string, unknown> = { kind, startedAt: new Date().toISOString() }
+  const cleanup: (() => Promise<unknown> | void)[] = []
+  try {
+    await refreshAll()
+    const accs = listAccounts()
+    result.accounts = accs.map((a) => ({ label: a.label, loggedIn: a.loggedIn, standby: a.standby, limitedUntil: a.limitedUntil, plan: a.planType }))
+    const logged = accs.filter((a) => a.loggedIn && !a.standby)
+
+    let input: NewConversationInput
+    let prompts: string[]
+    /** between[i] roda antes do prompt i. */
+    const between: Record<number, (id: string) => Promise<void>> = {}
+
+    if (kind === 'codex' || kind === 'fallback') {
+      if (!logged.length) throw new Error('nenhuma conta Codex logada')
+      if (kind === 'fallback') {
+        if (logged.length < 2) throw new Error('fallback precisa de 2 contas logadas')
+        setLimited(logged[0].id, Date.now() + 10 * 60_000)
+        cleanup.push(() => setLimited(logged[0].id, null))
+        result.limitedAccount = logged[0].label
+      }
+      input = { provider: 'codex', cwd, model: 'gpt-6.2-sol', accountId: logged[0].id, sandbox: 'workspace-write', effort: 'low' }
+      prompts = ["Crie o arquivo ola.txt nesta pasta com o texto 'oi do gpt'. Depois responda só: OK"]
+    } else if (kind === 'switch') {
+      const alt = accs.find((a) => a.standby && a.loggedIn)
+      if (!alt) throw new Error('nenhum e-mail com Business e Pessoal')
+      const active = accs.find((a) => !a.standby && a.email === alt.email)!
+      await switchAccount(alt.id)
+      const after = listAccounts()
+      result.switch = {
+        email: alt.label,
+        before: active.planType,
+        after: after.find((a) => !a.standby && a.email === alt.email)?.planType,
+        samePriority: after.find((a) => a.id === alt.id)?.priority === active.priority
+      }
+      cleanup.push(async () => {
+        await switchAccount(active.id)
+        const back = listAccounts().find((a) => !a.standby && a.email === alt.email)
+        result.switchBack = back?.planType
+      })
+      // conversa marcada com o id antigo (agora guardado): tem que rodar no tipo ativo
+      input = { provider: 'codex', cwd, model: 'gpt-6.2-sol', accountId: active.id, sandbox: 'read-only', effort: 'low' }
+      prompts = ['Responda só: OK']
+      result.expectAccount = alt.id
+    } else if (kind === 'claude') {
+      input = { provider: 'claude', cwd, model: 'haiku', permissionMode: 'auto', subagents: SUB_OFF }
+      prompts = ['Liste os arquivos desta pasta usando uma ferramenta e responda com a quantidade.']
+    } else if (kind === 'claude-gpt') {
+      input = {
+        provider: 'claude',
+        cwd,
+        model: 'sonnet',
+        permissionMode: 'auto',
+        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.2-sol', 'gpt-6.2-astra'], gptAccountId: null, gptEffort: null }
+      }
+      prompts = [
+        'Use um subagente GPT (somente leitura) para contar quantos arquivos .txt existem nesta pasta. Depois me diga o número, o modelo GPT e o raciocínio (effort) que você escolheu.'
+      ]
+    } else if (kind === 'ultracode') {
+      const ultra = (on: boolean): SubagentConfig => ({ ...SUB_OFF, enabled: on, preset: 'claude' })
+      input = { provider: 'claude', cwd, model: 'haiku', permissionMode: 'auto', subagents: ultra(true) }
+      prompts = ['Responda só: OK', 'Responda só: OK (2)', 'Responda só: OK (3)']
+      const live: boolean[] = []
+      const change = (patch: Partial<ConversationMeta>) => async (id: string) => {
+        const s = getSession(id) as any
+        const qBefore = s.q
+        const prev = getConversation(id) as ConversationMeta
+        emit(id, { type: 'meta', patch })
+        await onMetaChanged(prev, getConversation(id) as ConversationMeta)
+        // mudança ao vivo: a sessão não pode ter sido reaberta
+        live.push(!!qBefore && s.q === qBefore)
+        result.liveApplied = live
+      }
+      between[1] = change({ subagents: ultra(false) })
+      between[2] = change({ subagents: ultra(true), effort: 'low' })
+      result.expect = 'turno 1: ligado · turno 2: desligado · turno 3: ligado'
+    } else if (kind === 'background') {
+      input = { provider: 'claude', cwd, model: 'haiku', permissionMode: 'auto', subagents: SUB_OFF }
+      prompts = [
+        'Use a ferramenta Agent com run_in_background: true (subagent_type general-purpose) pedindo para ele rodar `sleep 20` no Bash e depois responder só "feito". Não espere por ele: responda só "lancei" e termine seu turno.'
+      ]
+    } else if (kind === 'ultracode-real') {
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')
+      const dir = join('D:\\Orquestra', `teste-ultra-${stamp}`)
+      writeBuggyProject(dir)
+      result.project = dir
+      result.limitsBefore = await claudeLimits()
+      input = { provider: 'claude', cwd: dir, model: 'opus', permissionMode: 'auto', subagents: { ...SUB_OFF, enabled: true, preset: 'claude' } }
+      prompts = [
+        'Revise este projeto: cada módulo em src/ tem bugs em relação ao que o README descreve. Corrija os bugs de todos os módulos e escreva testes com node:test (pasta test/, um arquivo por módulo) cobrindo cada função e os casos do README. No fim rode `node --test` e me diga o que corrigiu em cada módulo e o resultado dos testes.'
+      ]
+    } else {
+      throw new Error(`autoteste desconhecido: ${kind}`)
+    }
+
+    const conv = createConversation(input)
+    result.conversationId = conv.id
+    const s = getSession(conv.id)
+    // espera o turno e também o que ficou em segundo plano (workflow do Ultracode, subagentes)
+    const working = (): boolean => (s instanceof ClaudeSession ? s.working : s.busy)
+    const turns: { prompt: string; timedOut: boolean; ms: number; firstReplyMs: number }[] = []
+    for (const [i, prompt] of prompts.entries()) {
+      if (between[i]) await between[i](conv.id)
+      const t0 = Date.now()
+      await s.send(prompt)
+      const deadline = Date.now() + Number(process.env.ORQUESTRA_SELFTEST_TIMEOUT_MIN ?? 8) * 60_000
+      let firstReplyMs = 0
+      while (working() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 500))
+        if (!firstReplyMs && !s.busy) firstReplyMs = Date.now() - t0
+      }
+      turns.push({ prompt, timedOut: working(), ms: Date.now() - t0, firstReplyMs: firstReplyMs || Date.now() - t0 })
+      if (working()) break
+    }
+    result.turns = turns
+    const c = getConversation(conv.id) as Conversation
+    result.meta = { ...c, items: undefined }
+    result.items = c.items.map((i) => {
+      const anyI = i as any
+      return {
+        kind: i.kind,
+        parent: anyI.parentId ?? null,
+        name: anyI.name,
+        status: anyI.status,
+        subagent: anyI.subagent,
+        task: anyI.task,
+        text: String(anyI.text ?? anyI.title ?? '').slice(0, kind === 'ultracode-real' ? 4000 : 300),
+        output: anyI.output ? String(anyI.output).slice(0, 300) : undefined
+      }
+    })
+    result.ok = !working() && !c.items.some((i) => i.kind === 'notice' && i.level === 'error')
+    // auto compact igual ao do Claude Code: janela de 400k (compacta em ~367k), mesmo depois de mudanças ao vivo
+    if (s instanceof ClaudeSession) {
+      const cu: any = await (s as any).q?.getContextUsage({ detail: 'summary' }).catch(() => null)
+      result.compact = cu ? { threshold: cu.autoCompactThreshold, enabled: cu.isAutoCompactEnabled } : null
+      result.ok = result.ok && cu?.autoCompactThreshold === 367_000
+      // o tamanho do contexto chega logo depois do fim do turno
+      await new Promise((r) => setTimeout(r, 1500))
+      result.context = (getConversation(conv.id) as ConversationMeta).context ?? null
+      result.ok = result.ok && !!(result.context as any)?.used
+    }
+    const tasks = c.items.flatMap((i) => (i.kind === 'tool' && i.task ? [i.task] : []))
+    result.tasks = tasks
+    if (kind === 'background') {
+      // o card do subagente terminou, entrou o aviso e o Claude respondeu sozinho depois dele
+      const notice = c.items.findIndex((i) => i.kind === 'notice' && /terminou/.test(i.text))
+      const replyAfter = notice >= 0 && c.items.slice(notice).some((i) => i.kind === 'text' && !(i as any).parentId && i.text.trim())
+      result.background = { notice: notice >= 0, replyAfter, turnEnds: c.items.filter((i) => i.kind === 'turn-end').length, busyNow: s.busy }
+      result.ok = result.ok && tasks.some((t) => t.type === 'local_agent' && t.status === 'completed') && replyAfter && !s.busy
+    }
+    if (kind === 'ultracode-real') {
+      // o painel de uso demora um pouco para refletir o gasto
+      await new Promise((r) => setTimeout(r, 20_000))
+      result.limitsAfter = await claudeLimits()
+      const dir = join(homedir(), '.claude', 'projects')
+      const sid = c.claudeSessionId
+      const file = sid ? readdirSync(dir).map((p) => join(dir, p, sid + '.jsonl')).find((p) => existsSync(p)) : undefined
+      const tools: Record<string, number> = {}
+      const attach: string[] = []
+      if (file) {
+        for (const l of readFileSync(file, 'utf8').trim().split(/\r?\n/).map((x) => JSON.parse(x))) {
+          if (l.type === 'assistant' && Array.isArray(l.message?.content))
+            for (const b of l.message.content) if (b.type === 'tool_use') tools[b.name] = (tools[b.name] ?? 0) + 1
+          const t = l.type === 'attachment' ? l.attachment?.type : null
+          if (t && /ultra|workflow/i.test(t)) attach.push(t)
+        }
+      }
+      result.transcript = { file, tools, attach }
+      result.ok = result.ok && !!tools.Workflow && tasks.length > 0 && tasks.every((t) => t.status === 'completed')
+    }
+    if (kind === 'ultracode') {
+      // o que o Claude Code anexou em cada turno (aviso de ultracode entrando/saindo, ferramenta Workflow)
+      const dir = join(homedir(), '.claude', 'projects')
+      const sid = c.claudeSessionId
+      const file = sid ? readdirSync(dir).map((p) => join(dir, p, sid + '.jsonl')).find((p) => existsSync(p)) : undefined
+      const perTurn: string[][] = []
+      if (file) {
+        for (const l of readFileSync(file, 'utf8').trim().split(/\r?\n/).map((x) => JSON.parse(x))) {
+          // só as mensagens digitadas (o Claude Code também grava mensagens internas como "user")
+          if (l.type === 'user' && !l.isMeta && typeof l.message?.content === 'string' && prompts.includes(l.message.content)) perTurn.push([])
+          const t = l.type === 'attachment' ? l.attachment?.type : null
+          if (t && /ultra_effort/.test(t)) perTurn[perTurn.length - 1]?.push(t)
+          if (t === 'deferred_tools_delta' && (l.attachment.addedNames ?? []).includes('Workflow')) perTurn[perTurn.length - 1]?.push('+Workflow')
+        }
+      }
+      result.ultracodePerTurn = perTurn
+      const on = (i: number): boolean => !!perTurn[i]?.includes('ultra_effort_enter')
+      result.ok = result.ok && on(0) && !on(1) && on(2) && (result.liveApplied as boolean[]).every(Boolean)
+    }
+  } catch (e) {
+    result.ok = false
+    result.error = (e as Error).stack ?? String(e)
+  }
+  for (const fn of cleanup) {
+    try {
+      await fn()
+    } catch (e) {
+      result.cleanupError = String(e)
+    }
+  }
+  flushAll()
+  writeFileSync(out, JSON.stringify(result, null, 2))
+  console.log('[selftest] resultado em', out, 'ok =', result.ok)
+  app.quit()
+}
+
+/**
+ * runtime: Claude Code e Codex encontrados no PC, e se abrem (lista de modelos e limites, sem gastar uso).
+ * ORQUESTRA_SELFTEST_DOWNLOAD=1 baixa os dois do npm antes (use ORQUESTRA_DATA numa pasta de teste).
+ */
+async function runtimeSelfTest(out: string): Promise<void> {
+  const result: Record<string, unknown> = { kind: 'runtime', startedAt: new Date().toISOString() }
+  try {
+    let t = Date.now()
+    result.found = await refreshRuntime()
+    result.detectMs = Date.now() - t
+    const download = !!process.env.ORQUESTRA_SELFTEST_DOWNLOAD
+    if (download) {
+      t = Date.now()
+      await Promise.all([downloadRuntime('claude'), downloadRuntime('codex')])
+      result.downloadMs = Date.now() - t
+    }
+    const st = runtimeStatus()
+    result.using = st
+    // Codex: abre o app-server e lista os modelos (sem conta não precisa de login)
+    t = Date.now()
+    const models = await listCodexModels().catch((e) => String(e))
+    result.codexModels = Array.isArray(models) ? models.map((m) => m.id) : models
+    result.codexMs = Date.now() - t
+    // Claude: canal de controle do SDK (modelos e limites, sem mandar mensagem)
+    t = Date.now()
+    await refreshClaudeUsage().catch((e) => (result.claudeError = String(e)))
+    const u = getClaudeUsage()
+    result.claude = { loggedIn: u.loggedIn, models: u.models.length, fiveHour: u.fiveHour?.usedPercent ?? null }
+    result.claudeMs = Date.now() - t
+    const downloaded = (k: 'claude' | 'codex'): boolean => !download || (!st[k].error && (st[k].source === 'app' || st[k].source === 'pc'))
+    result.ok =
+      !!st.claude.path && !!st.codex.path && Array.isArray(models) && models.length > 0 && u.loggedIn && u.models.length > 0 && downloaded('claude') && downloaded('codex')
+  } catch (e) {
+    result.ok = false
+    result.error = String((e as Error)?.stack ?? e)
+  }
+  writeFileSync(out, JSON.stringify(result, null, 2))
+  console.log('[selftest] resultado em', out, 'ok =', result.ok)
+  app.quit()
+}
