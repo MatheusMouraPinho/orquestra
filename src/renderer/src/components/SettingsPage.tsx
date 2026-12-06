@@ -23,6 +23,12 @@ export default function SettingsPage(): React.JSX.Element {
     void window.api.getStatus().then(setStatus)
   }, [runtime?.claude.path])
 
+  const [unrealRoots, setUnrealRoots] = useState<string[]>([])
+  useEffect(() => {
+    void window.api.getUnrealWritableRoots().then(setUnrealRoots)
+  }, [])
+  const [rootsText, setRootsText] = useState((settings.extraWritableRoots ?? []).join('\n'))
+
   const check = async (): Promise<void> => {
     setChecking(true)
     await window.api.checkRuntime().catch(() => undefined)
@@ -110,6 +116,39 @@ export default function SettingsPage(): React.JSX.Element {
                     description: 'Isolamento mais forte; exige configurar uma vez como administrador.'
                   }
                 ]}
+              />
+            </div>
+            <SettingRow
+              title="Compilar projetos da Unreal"
+              description="Deixa os agentes GPT gravarem nas pastas de cache e log da Unreal (UnrealBuildTool, UBA, DDC). Sem isso o build pelo dotnet.exe falha e o Windows abre a janela de erro."
+            >
+              <Toggle checked={draft.unrealWritableRoots} color="gpt" onChange={(v) => set('unrealWritableRoots', v)} />
+            </SettingRow>
+            {draft.unrealWritableRoots && unrealRoots.length > 0 && (
+              <div className="-mt-1 pb-3 font-mono text-[11.5px] leading-relaxed text-muted">
+                {unrealRoots.map((r) => (
+                  <div key={r}>{r}</div>
+                ))}
+              </div>
+            )}
+            <div className="py-3">
+              <div className="mb-0.5 text-[13.5px]">Outras pastas com permissão de escrita</div>
+              <div className="mb-2 text-[12px] text-muted">
+                Fora da pasta do projeto os agentes GPT só gravam no TEMP. Uma pasta por linha (ex.: uma pasta de rascunho ou de cache). Vale a partir da próxima tarefa.
+              </div>
+              <textarea
+                className={`${input} min-h-[64px] resize-y`}
+                spellCheck={false}
+                placeholder={'D:\\DevCache\\scratch'}
+                value={rootsText}
+                onChange={(e) => setRootsText(e.target.value)}
+                onBlur={() => {
+                  const list = rootsText
+                    .split(/\r?\n/)
+                    .map((l) => l.trim())
+                    .filter(Boolean)
+                  if (JSON.stringify(list) !== JSON.stringify(settings.extraWritableRoots ?? [])) set('extraWritableRoots', list)
+                }}
               />
             </div>
           </Section>

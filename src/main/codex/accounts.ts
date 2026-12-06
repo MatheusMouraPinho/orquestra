@@ -10,6 +10,7 @@ import { planLabel, shortEmail } from '../../shared/names'
 import { getSettings } from '../settings'
 import { emitAccounts } from '../bus'
 import { AppServerClient } from './appServerClient'
+import { writableRootsToml } from './writableRoots'
 import type { GetAccountResponse } from './protocol/v2/GetAccountResponse'
 import type { GetAccountRateLimitsResponse } from './protocol/v2/GetAccountRateLimitsResponse'
 import type { RateLimitSnapshot } from './protocol/v2/RateLimitSnapshot'
@@ -163,7 +164,9 @@ function writeAccountConfig(id: string): void {
     '',
     '[windows]',
     `sandbox = "${s.windowsSandbox}"`,
-    ''
+    '',
+    // pastas fora do projeto liberadas para gravação (o app-server relê isto a cada thread nova)
+    ...writableRootsToml()
   ].join('\n')
   writeFileSync(join(home, 'config.toml'), toml, 'utf8')
 }
@@ -373,9 +376,14 @@ export async function ensureHost(id: string): Promise<Host> {
 }
 
 /** Reescreve o config.toml de todas as contas (ex.: mudou o sandbox) e reinicia os processos ociosos. */
-export function rewriteAccountConfigs(): void {
+/**
+ * Regrava o config.toml de todas as contas. restartIdle = reabre os processos parados
+ * (o modo do sandbox do Windows só vale na abertura; as pastas liberadas valem já na próxima thread).
+ */
+export function rewriteAccountConfigs(restartIdle = true): void {
   for (const a of load()) {
     writeAccountConfig(a.id)
+    if (!restartIdle) continue
     const h = hosts.get(a.id)
     if (h && h.threads.size === 0) {
       h.client.stop()

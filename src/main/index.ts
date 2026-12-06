@@ -6,7 +6,7 @@ import { configureDataDir } from './paths'
 import { registerIpc } from './ipc'
 import { flushAll } from './store/conversations'
 import { disposeAll } from './sessions'
-import { cleanupAccountFolders, refreshAll, stopAllHosts } from './codex/accounts'
+import { cleanupAccountFolders, refreshAll, rewriteAccountConfigs, stopAllHosts } from './codex/accounts'
 import { runSelfTest } from './selftest'
 import { refreshClaudeUsage } from './claude/usage'
 import { onRuntimeChange, refreshRuntime, updateDownloaded } from './runtime'
@@ -97,7 +97,11 @@ app.whenReady().then(() => {
     void refreshClaudeUsage().catch(() => undefined)
   }
   // Antes de abrir os processos das contas: apaga pastas que sobraram de contas removidas
-  void cleanupAccountFolders().finally(refreshLimits)
+  void cleanupAccountFolders().finally(() => {
+    // config.toml das contas em dia com esta versão (pastas extras liberadas no sandbox)
+    rewriteAccountConfigs(false)
+    refreshLimits()
+  })
   setInterval(refreshLimits, 5 * 60_000)
   // Cópia do Claude Code/Codex baixada pelo app: atualiza ao abrir e a cada 12 h
   void updateDownloaded()

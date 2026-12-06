@@ -5,6 +5,7 @@ import { answerPermission, emit, pendingPermissions } from './bus'
 import { disposeSession, getSession, isBusy, onMetaChanged } from './sessions'
 import { ClaudeSession } from './claude/claudeSession'
 import * as accounts from './codex/accounts'
+import { unrealWritableRoots } from './codex/writableRoots'
 import { getSettings, setSettings } from './settings'
 import { dataDir } from './paths'
 import { downloadRuntime, refreshRuntime, runtimeReady, runtimeStatus } from './runtime'
@@ -90,9 +91,16 @@ export function registerIpc(): void {
     const prev = getSettings()
     const next = setSettings(patch)
     if (prev.windowsSandbox !== next.windowsSandbox) accounts.rewriteAccountConfigs()
+    else if (
+      prev.unrealWritableRoots !== next.unrealWritableRoots ||
+      JSON.stringify(prev.extraWritableRoots) !== JSON.stringify(next.extraWritableRoots)
+    ) {
+      accounts.rewriteAccountConfigs(false)
+    }
     if (prev.claudePath !== next.claudePath || prev.codexPath !== next.codexPath) void refreshRuntime()
     return next
   })
+  handle('settings:unrealRoots', () => unrealWritableRoots())
   handle('status:get', async (): Promise<StatusInfo> => {
     await runtimeReady()
     const rt = runtimeStatus()

@@ -262,6 +262,10 @@ export interface AppSettings {
   windowsSandbox: 'elevated' | 'unelevated'
   /** Fallback automático entre contas quando bater o limite. */
   autoFallback: boolean
+  /** Agentes GPT podem gravar nas pastas de cache e log da Unreal (compilar pelo UnrealBuildTool). */
+  unrealWritableRoots: boolean
+  /** Outras pastas fora do projeto em que os agentes GPT podem gravar. */
+  extraWritableRoots: string[]
 }
 
 export type RuntimeKind = 'claude' | 'codex'
@@ -341,6 +345,8 @@ export interface OrquestraApi {
 
   getSettings(): Promise<AppSettings>
   setSettings(patch: Partial<AppSettings>): Promise<AppSettings>
+  /** Pastas da Unreal achadas neste PC que entram no sandbox quando a opção está ligada. */
+  getUnrealWritableRoots(): Promise<string[]>
   getStatus(): Promise<StatusInfo>
   /** Abre uma janela de terminal com `claude auth login` (login da assinatura Claude). */
   claudeLogin(): Promise<void>

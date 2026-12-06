@@ -119,6 +119,8 @@ export class ClaudeSession {
   private currentMsg = new Map<string, string>()
   private toolNames = new Map<string, string>()
   private pendingGpt: { id: string; prompt: string }[] = []
+  /** Prompts de subagente GPT de edição já aprovados no canUseTool (a ferramenta não pergunta de novo). */
+  private approvedGptEdits: string[] = []
   private stopCtrl = new AbortController()
   private restartPending = false
   /** Tarefas em segundo plano (workflow do Ultracode, subagente, comando) e o card de cada uma. */
@@ -167,6 +169,7 @@ export class ClaudeSession {
               config: cfg!,
               models,
               claimToolUse: (prompt) => this.claimGpt(prompt),
+              authorizeEdit: (input, signal) => this.authorizeGptEdit(input, signal),
               stopSignal: () => this.stopCtrl.signal
             })
           }
@@ -318,14 +321,17 @@ export class ClaudeSession {
           })
         }
         if (m.subtype !== 'success') {
-          const errs: string[] = m.errors ?? []
-          if (!this.stopCtrl.signal.aborted || errs.length) {
-            emit(id, {
-              type: 'item-add',
-              item: { kind: 'notice', id: randomUUID(), level: 'error', text: errs.join('\n') || `Turno terminou com erro (${m.subtype}).` }
-            })
+          const stopped = this.stopCtrl.signal.aborted
+          // "[ede_diagnostic] …" é o diagnóstico interno do Claude Code para um turno cortado no meio
+          // (error_during_execution). Depois do Parar é o esperado, não um erro de verdade.
+          const isDiag = (e: string): boolean => /^\[ede_diagnostic\]/.test(e)
+          const errs: string[] = (m.errors ?? []).filter((e: string) => !(stopped && isDiag(e)))
+          if (!stopped || errs.length) {
+            const text =
+              errs.length && !errs.every(isDiag) ? errs.join('\n') : [`Turno terminou com erro (${m.subtype}).`, ...errs].join('\n')
+            emit(id, { type: 'item-add', item: { kind: 'notice', id: randomUUID(), level: 'error', text } })
           }
-        } else if (m.is_error && m.result) {
+        } else if (m.is_error && m.result && !(this.stopCtrl.signal.aborted && /^\[ede_diagnostic\]/.test(String(m.result)))) {
           emit(id, { type: 'item-add', item: { kind: 'notice', id: randomUUID(), level: 'error', text: String(m.result) } })
         }
         this.pendingTurns = 0
@@ -555,6 +561,37 @@ export class ClaudeSession {
 
   // ------------------------------------------------------------------ permissões
 
+  /**
+   * Subagente GPT que edita arquivos: liberado no Accept edits, Bypass e Auto (no Auto quem decide é o
+   * Claude Code); nos outros modos pergunta ao usuário. É chamado pelo canUseTool e também pela própria
+   * ferramenta ao rodar, porque ela é marcada como somente leitura para o Claude Code rodar várias em
+   * paralelo, e aí o Claude Code pode não pedir permissão por ela.
+   */
+  private async authorizeGptEdit(input: Record<string, unknown>, signal?: AbortSignal): Promise<boolean> {
+    const prompt = String(input.prompt ?? '')
+    const idx = this.approvedGptEdits.indexOf(prompt)
+    if (idx >= 0) {
+      this.approvedGptEdits.splice(idx, 1)
+      return true
+    }
+    const mode = this.conv().permissionMode ?? 'default'
+    if (mode === 'acceptEdits' || mode === 'bypassPermissions' || mode === 'auto' || this.alwaysAllow.has(GPT_AGENT_EDIT_TOOL)) return true
+    const d = await askPermission(
+      {
+        conversationId: this.conversationId,
+        provider: 'claude',
+        toolName: 'Subagente GPT',
+        title: `Subagente ${String(input.model ?? 'GPT')} vai poder editar arquivos`,
+        detail: prompt,
+        canAlways: true
+      },
+      signal
+    )
+    if (d === 'deny') return false
+    if (d === 'allow-always') this.alwaysAllow.add(GPT_AGENT_EDIT_TOOL)
+    return true
+  }
+
   private async canUseTool(
     toolName: string,
     input: Record<string, unknown>,
@@ -567,20 +604,9 @@ export class ClaudeSession {
 
     if (toolName === GPT_ACCOUNTS_TOOL || toolName === GPT_AGENT_TOOL) return allow() // somente leitura
     if (toolName === GPT_AGENT_EDIT_TOOL) {
-      if (mode === 'acceptEdits' || mode === 'bypassPermissions' || this.alwaysAllow.has(toolName)) return allow()
-      const d = await askPermission(
-        {
-          conversationId: this.conversationId,
-          provider: 'claude',
-          toolName: 'Subagente GPT',
-          title: `Subagente ${String(input.model ?? 'GPT')} vai poder editar arquivos`,
-          detail: String(input.prompt ?? ''),
-          canAlways: true
-        },
-        opts.signal
-      )
-      if (d === 'deny') return deny()
-      if (d === 'allow-always') this.alwaysAllow.add(toolName)
+      if (!(await this.authorizeGptEdit(input, opts.signal))) return deny()
+      // a ferramenta confere de novo ao rodar: marca esta aprovação para não perguntar duas vezes
+      this.approvedGptEdits.push(String(input.prompt ?? ''))
       return allow()
     }
     if (toolName === 'AskUserQuestion') {

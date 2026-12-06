@@ -72,6 +72,8 @@ export interface GptServerContext {
   claimToolUse: (prompt: string) => string | null
   /** Sinal de "Parar" da sessão do Claude. */
   stopSignal: () => AbortSignal | undefined
+  /** Confere (e se preciso pergunta) se o subagente pode editar arquivos no modo de permissão atual. */
+  authorizeEdit: (input: Record<string, unknown>, signal?: AbortSignal) => Promise<boolean>
 }
 
 export function createGptServer(ctx: GptServerContext) {
@@ -116,7 +118,12 @@ export function createGptServer(ctx: GptServerContext) {
     toolName: string
   ) {
     const conversationId = ctx.conversationId
+    const signals = [ctx.stopSignal(), (extra as any)?.signal].filter(Boolean) as AbortSignal[]
+    const signal = signals.length ? AbortSignal.any(signals) : undefined
     let parentId = ctx.claimToolUse(args.prompt)
+    if (sandbox === 'workspace-write' && !(await ctx.authorizeEdit(args, signal))) {
+      return { content: [{ type: 'text' as const, text: 'O usuário negou esta ação: o subagente GPT não pode editar arquivos agora.' }], isError: true }
+    }
     if (!parentId) {
       parentId = `gpt-${randomUUID()}`
       emit(conversationId, {
@@ -124,8 +131,6 @@ export function createGptServer(ctx: GptServerContext) {
         item: { kind: 'tool', id: parentId, name: toolName, title: args.description ?? args.prompt.slice(0, 80), status: 'running', input: args }
       })
     }
-    const signals = [ctx.stopSignal(), (extra as any)?.signal].filter(Boolean) as AbortSignal[]
-    const signal = signals.length ? AbortSignal.any(signals) : undefined
 
     const tried = new Set<string>()
     let threadId = args.thread_id ?? null
@@ -202,7 +207,11 @@ export function createGptServer(ctx: GptServerContext) {
     'Delega a um subagente GPT uma tarefa que precisa ALTERAR arquivos na pasta do projeto (implementar, corrigir, refatorar). ' +
       'O subagente não vê esta conversa: o prompt precisa ser completo, com critério de pronto.',
     schema,
-    (args, extra) => runAgent(args, extra, 'workspace-write', GPT_AGENT_EDIT_TOOL)
+    (args, extra) => runAgent(args, extra, 'workspace-write', GPT_AGENT_EDIT_TOOL),
+    // O Claude Code só roda ferramentas MCP em paralelo quando têm readOnlyHint; sem isso três
+    // subagentes de edição "em paralelo" rodavam um depois do outro. A permissão de edição não
+    // depende disso: runAgent chama ctx.authorizeEdit antes de começar.
+    { annotations: { readOnlyHint: true } }
   )
 
   const gptAccounts = tool(

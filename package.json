@@ -1,7 +1,7 @@
 {
   "name": "orquestra",
   "productName": "Orquestra",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Chat desktop com Claude + várias contas Codex (GPT) e subagentes",
   "license": "MIT",
   "private": true,

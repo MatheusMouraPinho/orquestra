@@ -17,6 +17,8 @@ const DEFAULTS: AppSettings = {
   claudePath: '',
   windowsSandbox: 'unelevated',
   autoFallback: true,
+  unrealWritableRoots: true,
+  extraWritableRoots: [],
   lastChat: null
 }
 
