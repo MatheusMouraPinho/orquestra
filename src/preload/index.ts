@@ -17,6 +17,7 @@ const api: OrquestraApi = {
   send: (id, text, images) => ipcRenderer.invoke('conv:send', id, text, images),
   readAttachment: (path) => ipcRenderer.invoke('att:read', path),
   stop: (id) => ipcRenderer.invoke('conv:stop', id),
+  sendNow: (id, itemId) => ipcRenderer.invoke('conv:sendNow', id, itemId),
   stopTask: (id, taskId) => ipcRenderer.invoke('conv:stopTask', id, taskId),
   isBusy: (id) => ipcRenderer.invoke('conv:busy', id),
   onEvent: (cb) => on('chat:event', cb),

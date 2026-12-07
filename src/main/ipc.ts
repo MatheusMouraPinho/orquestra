@@ -66,6 +66,9 @@ export function registerIpc(): void {
   handle('conv:stop', async (id: string) => {
     await getSession(id).stop()
   })
+  handle('conv:sendNow', async (id: string, itemId: string) => {
+    await getSession(id).sendNow(itemId)
+  })
   handle('conv:stopTask', async (id: string, taskId: string) => {
     const s = getSession(id)
     if (s instanceof ClaudeSession) await s.stopTask(taskId)

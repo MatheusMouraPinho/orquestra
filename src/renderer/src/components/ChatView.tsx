@@ -47,6 +47,17 @@ export default function ChatView(): React.JSX.Element {
     if (el && stick.current) el.scrollTop = el.scrollHeight
   }, [current?.items])
 
+  // a caixa de mensagem cresce (texto, print anexado): o chat continua no fim
+  useEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    const ro = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [current?.id])
+
   if (!current) return <div className="m-auto text-muted">Escolha ou crie uma conversa.</div>
   const isBusy = !!busy[current.id]
   // workflow do Ultracode / subagente que o Claude deixou rodando depois de responder
@@ -175,7 +186,7 @@ function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): Re
     <div className="border-t border-line bg-bg px-6 pb-4 pt-3">
       <div className="mx-auto max-w-3xl">
         <div className="rounded-2xl border border-line bg-panel focus-within:border-faint" onDragOver={att.onDragOver} onDrop={att.onDrop}>
-          <AttachmentStrip items={att.items} remove={att.remove} />
+          <AttachmentStrip items={att.items} error={att.error} remove={att.remove} />
           <textarea
             ref={ta}
             rows={1}

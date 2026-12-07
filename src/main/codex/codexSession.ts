@@ -55,7 +55,9 @@ export class CodexSession {
   private abort: AbortController | null = null
   /** Manda mais uma mensagem para dentro do turno em andamento. */
   private steer: { current: ((text: string, images?: string[]) => Promise<void>) | null } = { current: null }
-  private queued: { text: string; images: string[] }[] = []
+  private queued: { text: string; images: string[]; itemId: string | null }[] = []
+  /** "Enviar agora": o turno foi parado para a fila entrar já (a fila não é descartada). */
+  private flushOnStop = false
   busy = false
 
   constructor(public readonly conversationId: string) {}
@@ -129,18 +131,26 @@ export class CodexSession {
     const id = this.conversationId
     const start = this.conv()
     const firstMessage = !start.items.some((i) => i.kind === 'user')
-    if (echo) emit(id, { type: 'item-add', item: { kind: 'user', id: randomUUID(), text, ts: Date.now(), ...(images.length ? { images } : {}) } })
-    if (this.busy) {
+    const during = this.busy
+    const itemId = randomUUID()
+    if (echo)
+      emit(id, {
+        type: 'item-add',
+        item: { kind: 'user', id: itemId, text, ts: Date.now(), ...(images.length ? { images } : {}), ...(during ? { delivery: 'queued' as const } : {}) }
+      })
+    if (during) {
       const steer = this.steer.current
       if (steer) {
         try {
           await steer(text, images)
+          // o Codex aceitou a mensagem dentro do turno em andamento
+          if (echo) emit(id, { type: 'item-update', id: itemId, patch: { delivery: 'delivered' } })
           return
         } catch {
           /* o turno já estava fechando: vai para a fila */
         }
       }
-      this.queued.push({ text, images })
+      this.queued.push({ text, images, itemId: echo ? itemId : null })
       return
     }
     if (firstMessage) emit(id, { type: 'meta', patch: { title: (text || 'Imagem').slice(0, 60) } })
@@ -222,12 +232,15 @@ export class CodexSession {
     } catch (e) {
       emit(id, { type: 'item-add', item: { kind: 'notice', id: randomUUID(), level: 'error', text: (e as Error).message, fix: codexFix(e) } })
     } finally {
-      const stopped = !!this.abort?.signal.aborted
+      const stopped = !!this.abort?.signal.aborted && !this.flushOnStop
+      this.flushOnStop = false
       this.busy = false
       this.abort = null
       emit(id, { type: 'busy', busy: false })
       // mensagens mandadas no fim do turno: seguem como o próximo (Parar descarta)
       const next = this.queued.splice(0)
+      // a fila vira o próximo turno: entregue agora
+      if (!stopped) for (const q of next) if (q.itemId) emit(this.conversationId, { type: 'item-update', id: q.itemId, patch: { delivery: 'delivered' } })
       if (next.length && !stopped)
         void this.send(
           next.map((q) => q.text).filter(Boolean).join('\n\n'),
@@ -237,8 +250,18 @@ export class CodexSession {
     }
   }
 
+  /** "Enviar agora": para o turno atual e manda o que estava na fila em seguida. */
+  sendNow(itemId: string): void {
+    if (!this.busy || !this.queued.some((q) => q.itemId === itemId)) return
+    this.flushOnStop = true
+    this.abort?.abort()
+    denyPendingFor(this.conversationId)
+  }
+
   stop(): void {
+    for (const q of this.queued) if (q.itemId) emit(this.conversationId, { type: 'item-update', id: q.itemId, patch: { delivery: 'dropped' } })
     this.queued = []
+    this.flushOnStop = false
     this.abort?.abort()
     denyPendingFor(this.conversationId)
   }

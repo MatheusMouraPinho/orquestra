@@ -319,6 +319,35 @@ function AttachedImage({ path }: { path: string }): React.JSX.Element | null {
 }
 
 type NoticeItem = Extract<Item, { kind: 'notice' }>
+type UserItem = Extract<Item, { kind: 'user' }>
+
+/** Mensagem mandada com o modelo trabalhando: na fila (com "Enviar agora"), entregue ou descartada. */
+function DeliveryStatus({ item }: { item: UserItem }): React.JSX.Element | null {
+  const convId = useStore((s) => s.currentId)
+  const busy = useStore((s) => (s.currentId ? !!s.busy[s.currentId] : false))
+  const [sending, setSending] = useState(false)
+  if (item.delivery === 'delivered') return <div className="text-[11px] text-faint">✓ entregue</div>
+  if (item.delivery === 'dropped') return <div className="text-[11px] text-warn/80">não enviada — a resposta foi parada antes</div>
+  // na fila de uma sessão que já terminou (app fechado no meio): não dá para dizer mais nada
+  if (item.delivery !== 'queued' || !busy) return null
+  return (
+    <div className="flex items-center gap-2 text-[11px] text-faint">
+      <Spinner className="text-faint" />
+      <span>na fila — entra na próxima pausa</span>
+      <button
+        className="rounded border border-line px-1.5 py-px text-muted hover:border-faint hover:text-fg disabled:opacity-50"
+        disabled={sending || !convId}
+        title="Interrompe o passo atual para a mensagem entrar já"
+        onClick={() => {
+          setSending(true)
+          void window.api.sendNow(convId!, item.id).finally(() => setSending(false))
+        }}
+      >
+        {sending ? 'Enviando…' : 'Enviar agora'}
+      </button>
+    </div>
+  )
+}
 
 function NoticeBox({ item, extra }: { item: NoticeItem; extra?: React.ReactNode }): React.JSX.Element {
   return (
@@ -430,7 +459,10 @@ const SingleItem = memo(
                 ))}
               </div>
             ) : null}
-            {item.text && <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-panel2 px-4 py-2.5">{item.text}</div>}
+            {item.text && (
+              <div className={`max-w-[85%] whitespace-pre-wrap rounded-2xl bg-panel2 px-4 py-2.5 ${item.delivery === 'queued' ? 'opacity-70' : ''}`}>{item.text}</div>
+            )}
+            {item.delivery && <DeliveryStatus item={item} />}
           </div>
         )
       case 'text':

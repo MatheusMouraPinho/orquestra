@@ -38,6 +38,7 @@ const SUB_OFF: SubagentConfig = { enabled: false, preset: 'gpt', gptModels: [], 
  *  ultracode-real  Opus 5.5 + Subagentes Claude corrigindo um projeto com bugs e escrevendo testes (gasta de verdade)
  *  background subagente Claude em segundo plano: o card acompanha e o Claude responde sozinho quando ele termina
  *  image-claude / image-codex  print anexado (quadrado vermelho): o modelo tem que dizer a cor
+ *  queue      mensagem mandada no meio de um sleep: fica "na fila", "Enviar agora" interrompe e ela vira "entregue"
  */
 export async function runSelfTest(kind: string): Promise<void> {
   const out = process.env.ORQUESTRA_SELFTEST_OUT ?? join(app.getPath('userData'), `selftest-${kind}.json`)
@@ -169,6 +170,32 @@ export async function runSelfTest(kind: string): Promise<void> {
         result.midTurnBusy = getSession(id).busy
         await getSession(id).send('Ah, e inclua a palavra BANANA na sua próxima resposta.')
       }
+    } else if (kind === 'queue') {
+      input = { provider: 'claude', cwd, model: 'haiku', permissionMode: 'auto', subagents: SUB_OFF }
+      // resposta longa sem ferramentas: não tem pausa para a mensagem entrar, ela fica na fila
+      prompts = ['Sem usar ferramentas, escreva um texto bem longo (umas 1500 palavras) sobre a história do café no Brasil.']
+      during[0] = async (id) => {
+        const wait = async (ok: () => boolean, ms: number): Promise<boolean> => {
+          const t0 = Date.now()
+          while (!ok() && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 200))
+          return ok()
+        }
+        const items = (): any[] => (getConversation(id) as Conversation).items
+        // o texto começou a sair: manda a mensagem no meio dele
+        await wait(() => items().some((i) => i.kind === 'text' && !i.parentId && i.text.length > 300), 60_000)
+        await new Promise((r) => setTimeout(r, 1500))
+        await getSession(id).send('Pode parar o texto: responda só BANANA.')
+        const msg = items().filter((i) => i.kind === 'user').at(-1)
+        await new Promise((r) => setTimeout(r, 1500))
+        result.queuedBefore = items().find((i) => i.id === msg.id)?.delivery
+        result.sendNowAt = Date.now()
+        await getSession(id).sendNow(msg.id)
+        await wait(() => items().find((i) => i.id === msg.id)?.delivery === 'delivered', 60_000)
+        result.deliveredAfterMs = Date.now() - (result.sendNowAt as number)
+        result.deliveredItem = items().find((i) => i.id === msg.id)?.delivery
+        // a resposta à mensagem termina (o laço do teste pode sair no intervalo entre os dois turnos)
+        await wait(() => !getSession(id).busy && items().some((i) => i.kind === 'text' && !i.parentId && /banana/i.test(i.text)), 60_000)
+      }
     } else if (kind === 'image-claude' || kind === 'image-codex') {
       // quadrado vermelho 64x64 (BGRA)
       const px = Buffer.alloc(64 * 64 * 4)
@@ -264,6 +291,12 @@ export async function runSelfTest(kind: string): Promise<void> {
         toolTimes: c.items.filter((i) => i.kind === 'tool').map((i) => [(i as any).name, (i as any).startedAt ? 'start' : '-', (i as any).endedAt ? 'end' : '-'])
       }
       result.ok = result.ok && gpt.length === 2 && gpt.every((t) => t.status === 'completed') && top.some((t) => /banana/i.test(t))
+    }
+    if (kind === 'queue') {
+      const top = c.items.filter((i) => i.kind === 'text' && !(i as any).parentId).map((i) => (i as any).text as string)
+      result.queue = { replies: top, notices: c.items.filter((i) => i.kind === 'notice').map((i) => (i as any).text) }
+      result.ok =
+        result.ok && result.queuedBefore === 'queued' && result.deliveredItem === 'delivered' && (result.deliveredAfterMs as number) < 25_000 && top.some((t) => /banana/i.test(t))
     }
     if (kind.startsWith('image-')) {
       const user = c.items.find((i) => i.kind === 'user') as any

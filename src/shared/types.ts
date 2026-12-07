@@ -39,7 +39,16 @@ export interface BgTask {
 }
 
 export type Item =
-  | { kind: 'user'; id: string; text: string; ts: number; /** prints anexados (arquivos na pasta de dados) */ images?: string[] }
+  | {
+      kind: 'user'
+      id: string
+      text: string
+      ts: number
+      /** prints anexados (arquivos na pasta de dados) */
+      images?: string[]
+      /** mandada com o modelo trabalhando: na fila → entregue (o modelo leu) ou descartada (parou antes) */
+      delivery?: 'queued' | 'delivered' | 'dropped'
+    }
   | { kind: 'text'; id: string; text: string; parentId?: string | null }
   | { kind: 'thinking'; id: string; text: string; parentId?: string | null }
   | {
@@ -73,7 +82,7 @@ export type Item =
     }
 
 export type ItemPatch = Partial<Omit<Extract<Item, { kind: 'tool' }>, 'kind' | 'id'>> &
-  Partial<{ text: string; level: 'info' | 'warn' | 'error' }>
+  Partial<{ text: string; level: 'info' | 'warn' | 'error'; delivery: 'queued' | 'delivered' | 'dropped' }>
 
 /** Eventos incrementais de uma conversa (main -> renderer). */
 export type ChatEvent =
@@ -326,6 +335,8 @@ export interface OrquestraApi {
   /** Print anexado (caminho de um item 'user') como data URL. */
   readAttachment(path: string): Promise<string | null>
   stop(id: string): Promise<void>
+  /** Mensagem na fila (mandada com o modelo trabalhando): interrompe o passo atual para ela entrar já. */
+  sendNow(id: string, itemId: string): Promise<void>
   /** Para uma tarefa em segundo plano (workflow, subagente) sem parar a conversa. */
   stopTask(id: string, taskId: string): Promise<void>
   isBusy(id: string): Promise<boolean>

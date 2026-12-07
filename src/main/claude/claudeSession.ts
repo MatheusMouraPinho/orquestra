@@ -143,6 +143,10 @@ export class ClaudeSession {
   private state: 'idle' | 'running' | 'requires_action' | null = null
   /** O turno atual foi aberto pelo Claude Code, não por uma mensagem nossa. */
   private autoTurn = false
+  /** Mensagens mandadas com o Claude trabalhando que ele ainda não leu (uuid = id do item). */
+  private queuedUser = new Set<string>()
+  /** "Enviar agora": o turno foi interrompido de propósito (o aviso de turno cortado não é erro). */
+  private softStop = false
 
   constructor(public readonly conversationId: string) {}
 
@@ -245,6 +249,9 @@ export class ClaudeSession {
         this.q = null
         this.input = null
         this.dropTasks()
+        // sessão fechou com mensagem na fila: ela não chegou ao Claude
+        for (const u of this.queuedUser) emit(this.conversationId, { type: 'item-update', id: u, patch: { delivery: 'dropped' } })
+        this.queuedUser.clear()
         // Sessão encerrou: libera o estado de "ocupado"
         if (this.pendingTurns > 0) {
           this.pendingTurns = 0
@@ -258,6 +265,13 @@ export class ClaudeSession {
 
   private handle(msg: SDKMessage): void {
     const id = this.conversationId
+    // a primeira resposta depois que o Claude leu uma mensagem traz o uuid dela: mensagem entregue
+    const stamp = msg as any
+    if (this.queuedUser.size && !stamp.parent_tool_use_id && (stamp.user_message_uuids || stamp.user_message_uuid)) {
+      for (const u of (stamp.user_message_uuids as string[] | undefined) ?? [stamp.user_message_uuid]) {
+        if (this.queuedUser.delete(u)) emit(id, { type: 'item-update', id: u, patch: { delivery: 'delivered' } })
+      }
+    }
     // diagnóstico do autoteste: registra o tipo de cada mensagem do SDK (só com a variável ligada)
     const tap = process.env.ORQUESTRA_SELFTEST_TAP
     if (tap) {
@@ -334,7 +348,7 @@ export class ClaudeSession {
           })
         }
         if (m.subtype !== 'success') {
-          const stopped = this.stopCtrl.signal.aborted
+          const stopped = this.stopCtrl.signal.aborted || this.softStop
           // "[ede_diagnostic] …" é o diagnóstico interno do Claude Code para um turno cortado no meio
           // (error_during_execution). Depois do Parar é o esperado, não um erro de verdade.
           const isDiag = (e: string): boolean => /^\[ede_diagnostic\]/.test(e)
@@ -349,6 +363,7 @@ export class ClaudeSession {
         }
         this.pendingTurns = 0
         this.autoTurn = false
+        this.softStop = false
         emit(id, { type: 'busy', busy: false })
         void this.readContext()
         this.maybeRestart()
@@ -750,7 +765,12 @@ export class ClaudeSession {
     const during = this.busy
     if (this.stopCtrl.signal.aborted) this.stopCtrl = new AbortController()
     await this.ensureQuery()
-    emit(id, { type: 'item-add', item: { kind: 'user', id: randomUUID(), text, ts: Date.now(), ...(images.length ? { images } : {}) } })
+    const uuid = randomUUID()
+    if (during) this.queuedUser.add(uuid)
+    emit(id, {
+      type: 'item-add',
+      item: { kind: 'user', id: uuid, text, ts: Date.now(), ...(images.length ? { images } : {}), ...(during ? { delivery: 'queued' as const } : {}) }
+    })
     if (first) emit(id, { type: 'meta', patch: { title: (text || 'Imagem').slice(0, 60) } })
     if (!during) {
       this.pendingTurns++
@@ -761,8 +781,20 @@ export class ClaudeSession {
       message: { role: 'user', content: images.length ? withImages(text, images) : text },
       parent_tool_use_id: null,
       origin: { kind: 'human' },
+      uuid: uuid as SDKUserMessage['uuid'],
       ...(during ? { priority: 'next' as const } : {})
     })
+  }
+
+  /**
+   * "Enviar agora": interrompe o passo atual (como o Esc do Claude Code) para a mensagem da fila entrar
+   * já; as mensagens na fila sobrevivem à interrupção e viram o próximo turno. Segundo plano segue rodando.
+   */
+  async sendNow(itemId: string): Promise<void> {
+    if (!this.queuedUser.has(itemId) || !this.q || !this.busy) return
+    this.softStop = true
+    denyPendingFor(this.conversationId)
+    await this.q.interrupt().catch(() => undefined)
   }
 
   async stopTask(taskId: string): Promise<void> {

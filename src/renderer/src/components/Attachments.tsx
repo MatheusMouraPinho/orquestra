@@ -11,30 +11,36 @@ const MAX_SIDE = 2000
 /** Data URL acima disso vira JPEG (prints enormes em PNG). */
 const MAX_PNG = 4_000_000
 
-function load(file: File): Promise<HTMLImageElement> {
+/** Lê como data URL: a política de segurança da janela não deixa abrir imagens por blob:. */
+function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file)
+    const r = new FileReader()
+    r.onload = () => resolve(String(r.result))
+    r.onerror = () => reject(r.error ?? new Error('Não deu para ler a imagem'))
+    r.readAsDataURL(file)
+  })
+}
+
+function load(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
     const img = new Image()
-    img.onload = () => {
-      URL.revokeObjectURL(url)
-      resolve(img)
-    }
-    img.onerror = () => {
-      URL.revokeObjectURL(url)
-      reject(new Error('Imagem inválida'))
-    }
-    img.src = url
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error('Imagem inválida'))
+    img.src = src
   })
 }
 
 /** Print → data URL pronto para mandar (reduzido se for gigante). */
 async function prepare(file: File): Promise<string> {
-  const img = await load(file)
+  const original = await readAsDataUrl(file)
+  const img = await load(original)
   const scale = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight))
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
   canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
   canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
+  // tamanho original e já leve: manda como veio
+  if (scale === 1 && original.length <= MAX_PNG && /^data:image\/(png|jpeg|webp|gif);/.test(original)) return original
   const png = canvas.toDataURL('image/png')
   return png.length <= MAX_PNG ? png : canvas.toDataURL('image/jpeg', 0.85)
 }
@@ -44,6 +50,7 @@ let nextId = 1
 /** Prints anexados ao que está sendo escrito: colar (Ctrl+V), arrastar ou escolher pelo clipe. */
 export function useAttachments(): {
   items: Attachment[]
+  error: string | null
   add: (files: Iterable<File>) => void
   remove: (id: number) => void
   clear: () => void
@@ -53,14 +60,16 @@ export function useAttachments(): {
   pickButton: React.JSX.Element
 } {
   const [items, setItems] = useState<Attachment[]>([])
+  const [error, setError] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
 
   const add = (files: Iterable<File>): void => {
     for (const f of files) {
       if (!f.type.startsWith('image/')) continue
+      setError(null)
       void prepare(f)
         .then((dataUrl) => setItems((list) => [...list, { id: nextId++, dataUrl }].slice(0, 10)))
-        .catch(() => undefined)
+        .catch((e) => setError(`Não deu para anexar a imagem: ${(e as Error).message}`))
     }
   }
 
@@ -72,9 +81,13 @@ export function useAttachments(): {
 
   return {
     items,
+    error,
     add,
     remove: (id) => setItems((list) => list.filter((a) => a.id !== id)),
-    clear: () => setItems([]),
+    clear: () => {
+      setItems([])
+      setError(null)
+    },
     onPaste: (e) => {
       const files = images(e.clipboardData?.items)
       if (!files.length) return
@@ -118,10 +131,19 @@ export function useAttachments(): {
 }
 
 /** Miniaturas acima da caixa de texto, com × para tirar. */
-export function AttachmentStrip({ items, remove }: { items: Attachment[]; remove: (id: number) => void }): React.JSX.Element | null {
-  if (!items.length) return null
+export function AttachmentStrip({
+  items,
+  error,
+  remove
+}: {
+  items: Attachment[]
+  error?: string | null
+  remove: (id: number) => void
+}): React.JSX.Element | null {
+  if (!items.length && !error) return null
   return (
-    <div className="flex flex-wrap gap-2 px-3 pt-3">
+    <div className="flex flex-wrap items-center gap-2 px-3 pt-3">
+      {error && <span className="text-[12px] text-danger">{error}</span>}
       {items.map((a) => (
         <div key={a.id} className="group relative">
           <img src={a.dataUrl} className="h-16 max-w-[120px] rounded-md border border-line object-cover" />
