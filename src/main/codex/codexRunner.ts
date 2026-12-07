@@ -2,7 +2,8 @@ import type { CodexSandbox, Item } from '../../shared/types'
 import { emit } from '../bus'
 import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { accountHome, ensureHost, type ThreadListener } from './accounts'
+import { accountHome, ensureHost, listCodexModels, type ThreadListener } from './accounts'
+import { getSettings } from '../settings'
 import type { ThreadForkResponse } from './protocol/v2/ThreadForkResponse'
 import { writableRootsConfig } from './writableRoots'
 import type { ThreadStartResponse } from './protocol/v2/ThreadStartResponse'
@@ -81,6 +82,20 @@ function mcpResultText(result: any): string {
     .join('\n')
 }
 
+/**
+ * Modo Rápido do Codex (Configurações): "priority", como o "Rápido" do Codex oficial (não evita o
+ * "Selected model is at capacity": testado, ele aparece também com priority).
+ * Vai em cada turno (serviceTierForTurn): no thread ele ficaria valendo mesmo depois de desligar.
+ * Desligado não manda nada (velocidade padrão, como sempre foi).
+ */
+async function serviceTier(model: string | null | undefined): Promise<'priority' | null> {
+  if (!getSettings().gptPriority) return null
+  const list = await listCodexModels().catch(() => [])
+  const m = list.find((x) => (model ? x.id === model : x.isDefault))
+  // modelo fora da lista: manda assim mesmo (os modelos do catálogo aceitam)
+  return !m || m.priority ? 'priority' : null
+}
+
 /** Executa um turno do Codex numa conta e transmite os itens para a conversa. */
 export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
   const started = Date.now()
@@ -99,6 +114,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
     approvalPolicy: o.approvalPolicy,
     developerInstructions: o.developerInstructions ?? null
   }
+  const tier = await serviceTier(o.model)
   let threadPath: string | null = null
   if (threadId) {
     try {
@@ -358,7 +374,8 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
       threadId: tid,
       input: userInput(o.text, o.images),
       ...(o.effort ? { effort: o.effort } : {}),
-      ...(o.model ? { model: o.model } : {})
+      ...(o.model ? { model: o.model } : {}),
+      ...(tier ? { serviceTierForTurn: tier } : {})
     })
       .then((r) => {
         turnId = r.turn.id

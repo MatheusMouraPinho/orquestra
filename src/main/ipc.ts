@@ -5,7 +5,6 @@ import { answerPermission, emit, pendingPermissions } from './bus'
 import { disposeSession, getSession, isBusy, onMetaChanged } from './sessions'
 import { ClaudeSession } from './claude/claudeSession'
 import * as accounts from './codex/accounts'
-import { unrealWritableRoots } from './codex/writableRoots'
 import { getSettings, setSettings } from './settings'
 import { dataDir } from './paths'
 import { readImage, removeAttachments, saveImages } from './attachments'
@@ -115,7 +114,6 @@ export function registerIpc(): void {
     if (prev.claudePath !== next.claudePath || prev.codexPath !== next.codexPath) void refreshRuntime()
     return next
   })
-  handle('settings:unrealRoots', () => unrealWritableRoots())
   handle('status:get', async (): Promise<StatusInfo> => {
     await runtimeReady()
     const rt = runtimeStatus()

@@ -47,7 +47,6 @@ const api: OrquestraApi = {
 
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
-  getUnrealWritableRoots: () => ipcRenderer.invoke('settings:unrealRoots'),
   getStatus: () => ipcRenderer.invoke('status:get'),
   claudeLogin: () => ipcRenderer.invoke('claude:login'),
   claudeLogout: () => ipcRenderer.invoke('claude:logout'),

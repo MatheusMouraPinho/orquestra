@@ -23,12 +23,6 @@ export default function SettingsPage(): React.JSX.Element {
     void window.api.getStatus().then(setStatus)
   }, [runtime?.claude.path])
 
-  const [unrealRoots, setUnrealRoots] = useState<string[]>([])
-  useEffect(() => {
-    void window.api.getUnrealWritableRoots().then(setUnrealRoots)
-  }, [])
-  const [rootsText, setRootsText] = useState((settings.extraWritableRoots ?? []).join('\n'))
-
   const check = async (): Promise<void> => {
     setChecking(true)
     await window.api.checkRuntime().catch(() => undefined)
@@ -65,7 +59,7 @@ export default function SettingsPage(): React.JSX.Element {
 
         <div className="space-y-5">
           <Section title="Novas conversas">
-            <div className="pt-3 text-[12.5px] text-muted">Abrem com a última escolha que você fez (pasta, modelo, subagentes…). Dá para mudar aqui ou na hora.</div>
+            <div className="pt-3 text-[12.5px] text-muted">Começam com a última escolha (pasta, modelo, subagentes).</div>
             <div className="py-3">
               <div className="mb-1.5 text-[13.5px]">Pasta</div>
               <div className="flex gap-2">
@@ -91,12 +85,12 @@ export default function SettingsPage(): React.JSX.Element {
           </Section>
 
           <Section title="Contas Codex">
-            <SettingRow title="Troca automática de conta" description="Quando uma conta bate o limite, continua na próxima pela ordem da tela Contas.">
+            <SettingRow title="Troca automática de conta" description="No limite, continua na próxima conta da tela Contas.">
               <Toggle checked={draft.autoFallback} color="gpt" onChange={(v) => set('autoFallback', v)} />
             </SettingRow>
             <div className="py-3">
-              <div className="mb-0.5 text-[13.5px]">Isolamento dos comandos no Windows</div>
-              <div className="mb-2 text-[12px] text-muted">Vale a partir da próxima tarefa de cada conta.</div>
+              <div className="mb-0.5 text-[13.5px]">Sandbox do Windows</div>
+              <div className="mb-2 text-[12px] text-muted">Para subagentes de leitura e conversas Codex no modo Auto.</div>
               <ChoiceCards
                 accent="gpt"
                 value={draft.windowsSandbox}
@@ -107,73 +101,31 @@ export default function SettingsPage(): React.JSX.Element {
                     label: 'Normal',
                     tag: 'recomendado',
                     icon: Icon.shield(13),
-                    description: 'Funciona sem administrador.'
+                    description: 'Sem administrador.'
                   },
                   {
                     value: 'elevated',
                     label: 'Reforçado',
                     icon: Icon.shield(13),
-                    description: 'Isolamento mais forte; exige configurar uma vez como administrador.'
+                    description: 'Mais forte; pede administrador uma vez.'
                   }
                 ]}
               />
             </div>
-            <SettingRow
-              title="Subagentes de edição sem sandbox"
-              description={
-                <>
-                  Os subagentes GPT que editam rodam com acesso total ao PC. Cada comando fica ~0,4 s mais rápido e o build da Unreal
-                  funciona (dentro do sandbox o UnrealBuildTool não consegue compilar). Em troca, o agente pode alterar qualquer arquivo,
-                  não só os do projeto.
-                </>
-              }
-            >
-              <Toggle checked={draft.gptEditFullAccess} color="gpt" onChange={(v) => set('gptEditFullAccess', v)} />
+            <SettingRow title="Modo Rápido (Fast)" description="O “Rápido” do Codex oficial: 1,5–2x mais rápido, gasta mais do limite.">
+              <Toggle checked={draft.gptPriority} color="gpt" onChange={(v) => set('gptPriority', v)} />
             </SettingRow>
             <SettingRow
-              title="Trocar de modelo quando faltar capacidade"
-              description="Se o modelo que o Claude escolheu ficar sem capacidade na OpenAI, o subagente continua no outro modelo liberado. Desligado: fica no mesmo modelo e passa para outra conta (a falta de capacidade costuma ser da conta); se todas estiverem cheias, tenta de novo em 1 min (depois 2, 4… até 5 min)."
+              title="Trocar de modelo sem capacidade"
+              description="Continua no outro modelo liberado. Desligado: tenta o mesmo de novo em 1 min (até 5)."
             >
               <Toggle checked={draft.gptCapacitySwitch} color="gpt" onChange={(v) => set('gptCapacitySwitch', v)} />
             </SettingRow>
-            <SettingRow
-              title="Pastas da Unreal no sandbox"
-              description="Com sandbox, deixa os agentes GPT gravarem nas pastas de cache e log da Unreal (UnrealBuildTool, UBA, DDC), para o dotnet.exe não travar com janela de erro. Só vale em pastas com projeto da Unreal e só a engine do projeto (cada pasta liberada deixa os comandos mais lentos)."
-            >
-              <Toggle checked={draft.unrealWritableRoots} color="gpt" onChange={(v) => set('unrealWritableRoots', v)} />
-            </SettingRow>
-            {draft.unrealWritableRoots && unrealRoots.length > 0 && (
-              <div className="-mt-1 pb-3 font-mono text-[11.5px] leading-relaxed text-muted">
-                {unrealRoots.map((r) => (
-                  <div key={r}>{r}</div>
-                ))}
-              </div>
-            )}
-            <div className="py-3">
-              <div className="mb-0.5 text-[13.5px]">Outras pastas com permissão de escrita</div>
-              <div className="mb-2 text-[12px] text-muted">
-                Fora da pasta do projeto os agentes GPT só gravam no TEMP. Uma pasta por linha (ex.: uma pasta de rascunho ou de cache). Vale a partir da próxima tarefa.
-              </div>
-              <textarea
-                className={`${input} min-h-[64px] resize-y`}
-                spellCheck={false}
-                placeholder={'D:\\DevCache\\scratch'}
-                value={rootsText}
-                onChange={(e) => setRootsText(e.target.value)}
-                onBlur={() => {
-                  const list = rootsText
-                    .split(/\r?\n/)
-                    .map((l) => l.trim())
-                    .filter(Boolean)
-                  if (JSON.stringify(list) !== JSON.stringify(settings.extraWritableRoots ?? [])) set('extraWritableRoots', list)
-                }}
-              />
-            </div>
           </Section>
 
           <Section
             title="Claude Code e Codex"
-            description="Não vêm dentro do app: usa a versão mais nova instalada no PC."
+            description="Usa a versão mais nova instalada no PC."
             right={
               <Button variant="ghost" disabled={checking} onClick={() => void check()}>
                 {checking && <Spinner />} Procurar de novo
@@ -222,7 +174,7 @@ export default function SettingsPage(): React.JSX.Element {
               )
             })}
             {status && (
-              <SettingRow title="Dados do app" description="Conversas, logins das contas Codex, cache e o que o app baixar.">
+              <SettingRow title="Dados do app" description="Conversas, logins e downloads.">
                 <span className="font-mono text-[12px] text-muted">{status.dataDir}</span>
               </SettingRow>
             )}
@@ -248,9 +200,7 @@ export default function SettingsPage(): React.JSX.Element {
                   onChange={(e) => set('codexPath', e.target.value, false)}
                   onBlur={() => saveText('codexPath')}
                 />
-                <div className="mt-1 text-[11.5px] text-faint">
-                  Vazio = automático (o mais novo do PC).
-                </div>
+                <div className="mt-1 text-[11.5px] text-faint">Vazio = automático.</div>
               </div>
               <div>
                 <div className="mb-1 text-[13px]">Caminho do claude.exe</div>
@@ -261,7 +211,7 @@ export default function SettingsPage(): React.JSX.Element {
                   onChange={(e) => set('claudePath', e.target.value, false)}
                   onBlur={() => saveText('claudePath')}
                 />
-                <div className="mt-1 text-[11.5px] text-faint">Vazio = automático (o mais novo do PC). Usa o seu login do Claude Code.</div>
+                <div className="mt-1 text-[11.5px] text-faint">Vazio = automático. Usa o seu login do Claude Code.</div>
               </div>
             </div>
           </details>

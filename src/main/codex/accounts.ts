@@ -636,7 +636,8 @@ export async function listCodexModels(): Promise<CodexModelInfo[]> {
       description: m.description,
       efforts: m.supportedReasoningEfforts.map((e) => e.reasoningEffort),
       defaultEffort: m.defaultReasoningEffort ?? null,
-      isDefault: m.isDefault
+      isDefault: m.isDefault,
+      priority: (m.serviceTiers ?? []).some((t) => t.id === 'priority')
     }))
   modelsCache = { at: Date.now(), models }
   return models

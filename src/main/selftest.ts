@@ -3,7 +3,7 @@ import { saveImages } from './attachments'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { Conversation, ConversationMeta, NewConversationInput, SubagentConfig } from '../shared/types'
+import type { ClaudePermissionMode, Conversation, ConversationMeta, NewConversationInput, SubagentConfig } from '../shared/types'
 import { createConversation, flushAll, getConversation } from './store/conversations'
 import { emit } from './bus'
 import { getSession, onMetaChanged } from './sessions'
@@ -15,6 +15,7 @@ import { downloadRuntime, refreshRuntime, runtimeStatus } from './runtime'
 import { getClaudeUsage } from './claude/usage'
 import { listCodexModels } from './codex/accounts'
 import { runCodexTurn } from './codex/codexRunner'
+import { getSettings } from './settings'
 
 /** Limites do Claude agora (para medir quanto um teste gastou). */
 async function claudeLimits(): Promise<unknown> {
@@ -69,6 +70,20 @@ export async function runSelfTest(kind: string): Promise<void> {
       })
       result.migrate = { from: a.label, to: b.label, t1: [r1.threadId, r1.finalText, r1.threadPath], t2: [r2.threadId, r2.finalText, r2.threadPath], status: [r1.status, r2.status] }
       result.ok = r2.threadId !== r1.threadId && /abacaxi/i.test(r2.finalText) && !!r2.threadPath?.includes(b.id)
+      throw Object.assign(new Error('fim'), { done: true })
+    }
+    if (kind === 'gpt-fast') {
+      // Modo Rápido ligado só na memória (não grava nas Configurações): thread novo e depois retomado
+      getSettings().gptPriority = true
+      const a = accs.find((x) => x.loggedIn && !x.standby && !x.limitedUntil)
+      if (!a) throw new Error('precisa de 1 conta logada')
+      const base = { accountId: a.id, conversationId: 'selftest-fast', parentId: null, cwd, model: 'gpt-6.2-astra', effort: 'low', sandbox: 'read-only' as const, approvalPolicy: 'never' as const, abortOnCapacity: true }
+      const r1 = await runCodexTurn({ ...base, text: 'Conte os arquivos .txt desta pasta e responda só o número.' })
+      // desligado (o padrão): o mesmo thread retomado volta para a velocidade padrão
+      getSettings().gptPriority = process.env.ORQUESTRA_SELFTEST_FAST_OFF ? false : true
+      const r2 = await runCodexTurn({ ...base, threadId: r1.threadId, text: 'E quantos .md? Responda só o número.' })
+      result.fast = { account: a.label, accountId: a.id, threadId: r1.threadId, t1: [r1.status, r1.finalText, r1.durationMs, r1.capacity], t2: [r2.status, r2.finalText, r2.durationMs, r2.capacity] }
+      result.ok = r1.status === 'completed' && r2.status === 'completed' && r2.threadId === r1.threadId
       throw Object.assign(new Error('fim'), { done: true })
     }
     result.accounts = accs.map((a) => ({ label: a.label, loggedIn: a.loggedIn, standby: a.standby, limitedUntil: a.limitedUntil, plan: a.planType }))
@@ -128,6 +143,21 @@ export async function runSelfTest(kind: string): Promise<void> {
       prompts = [
         'Use um subagente GPT (somente leitura) para contar quantos arquivos .txt existem nesta pasta. Depois me diga o número, o modelo GPT e o raciocínio (effort) que você escolheu.'
       ]
+    } else if (kind === 'gpt-edit') {
+      // subagente de edição: roda sem sandbox e grava o arquivo
+      input = {
+        provider: 'claude',
+        cwd,
+        model: 'haiku',
+        // ORQUESTRA_SELFTEST_PERMS: outro modo (ex.: com o classificador do modo auto fora do ar)
+        permissionMode: (process.env.ORQUESTRA_SELFTEST_PERMS as ClaudePermissionMode | undefined) ?? 'auto',
+        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.2-astra'], gptAccountId: null, gptEffort: 'low' }
+      }
+      prompts = ['Use um subagente GPT de edição (gpt_agent_edit) para criar nesta pasta o arquivo novo.txt contendo só a palavra pronto. Depois me diga se deu certo.']
+      cleanup.push(() => {
+        result.fileWritten = existsSync(join(cwd, 'novo.txt')) ? readFileSync(join(cwd, 'novo.txt'), 'utf8').trim() : null
+        result.ok = !!result.ok && /pronto/i.test(String(result.fileWritten))
+      })
     } else if (kind === 'ultracode') {
       const ultra = (on: boolean): SubagentConfig => ({ ...SUB_OFF, enabled: on, preset: 'claude' })
       input = { provider: 'claude', cwd, model: 'haiku', permissionMode: 'auto', subagents: ultra(true) }

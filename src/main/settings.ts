@@ -19,8 +19,8 @@ const DEFAULTS: AppSettings = {
   autoFallback: true,
   unrealWritableRoots: true,
   extraWritableRoots: [],
-  gptEditFullAccess: false,
   gptCapacitySwitch: false,
+  gptPriority: false,
   lastChat: null
 }
 

@@ -8,14 +8,14 @@ import { subagentMode } from '../../shared/subagents'
 import { emit } from '../bus'
 import { getSettings } from '../settings'
 import { accountHome, accountLabel, listAccounts, markUsageLimited } from '../codex/accounts'
-import { agentFinished, agentStarted, capacityHot, markCapacity, noAccountMessage, pickAccount, pickAgentAccount } from '../codex/accountPool'
+import { agentFinished, agentStarted, noAccountMessage, pickAccount, pickAgentAccount } from '../codex/accountPool'
 import { runCodexTurn } from '../codex/codexRunner'
 import { isUsageLimitError } from '../codex/codexSession'
 
 export const GPT_SERVER = 'gpt'
 /** Subagente somente leitura (análise/revisão) — pode rodar vários em paralelo. */
 export const GPT_AGENT_TOOL = `mcp__${GPT_SERVER}__gpt_agent`
-/** Subagente que edita arquivos (sandbox workspace-write). */
+/** Subagente que edita arquivos (sem sandbox). */
 export const GPT_AGENT_EDIT_TOOL = `mcp__${GPT_SERVER}__gpt_agent_edit`
 export const GPT_ACCOUNTS_TOOL = `mcp__${GPT_SERVER}__gpt_accounts`
 
@@ -196,11 +196,8 @@ export function createGptServer(ctx: GptServerContext) {
     for (;;) {
       if (threadId && !threadAccount.has(threadId)) locateThread(threadId)
       const owner = threadId ? (threadAccount.get(threadId) ?? null) : null
-      // conta fixa: ela (e a ordem da tela Contas se ela cair); automático: espalha entre as contas,
-      // fugindo das que acabaram de ficar sem capacidade neste modelo (se todas estiverem, usa assim mesmo)
-      const accountId = pinned
-        ? pickAccount(pinned, tried)
-        : (pickAgentAccount(owner, new Set([...tried, ...capacityHot(model)])) ?? pickAgentAccount(owner, tried))
+      // conta fixa: ela (e a ordem da tela Contas se ela cair); automático: espalha entre as contas
+      const accountId = pinned ? pickAccount(pinned, tried) : pickAgentAccount(owner, tried)
       if (!accountId) return { status: 'failed', text: noAccountMessage(pinned), finalText: '' }
       tried.add(accountId)
       // thread de outra conta (limite, ou a dele está cheia): leva o histórico junto em vez de recomeçar
@@ -240,26 +237,7 @@ export function createGptServer(ctx: GptServerContext) {
         if (r.capacity && !signal?.aborted) {
           const now = Date.now()
           fullAt.set(model, now)
-          markCapacity(accountId, model)
-          // Outra conta com o mesmo modelo livre: continua lá já (o fork leva o histórico). A falta de
-          // capacidade costuma ser da conta: as outras seguem rodando o mesmo modelo normalmente.
-          const elsewhere = pinned ? null : pickAgentAccount(null, new Set([...tried, ...capacityHot(model)]))
-          if (elsewhere) {
-            emit(conversationId, {
-              type: 'item-add',
-              item: {
-                kind: 'notice',
-                id: randomUUID(),
-                level: 'warn',
-                parentId,
-                text: `${model} ficou sem capacidade na conta "${accountLabel(accountId)}" — continuando na conta "${accountLabel(elsewhere)}" com o mesmo modelo.`
-              }
-            })
-            threadId = r.threadId
-            tried.delete(accountId)
-            text = 'A OpenAI ficou sem capacidade nesta conta no meio da tarefa. Continue a mesma tarefa de onde parou.'
-            continue
-          }
+          // fica na mesma conta (o usuário não quer pular de conta por falta de capacidade)
           // turno que caiu logo no começo: os modelos estão todos cheios, espera mais antes de tentar de novo
           quickFails = now - turnStart < 30_000 ? quickFails + 1 : 0
           // trocando: o modelo que está há mais tempo sem faltar capacidade (o que nunca faltou vem primeiro)
@@ -289,7 +267,7 @@ export function createGptServer(ctx: GptServerContext) {
               ? 'A OpenAI ficou sem capacidade no meio da tarefa. Continue a mesma tarefa de onde parou.'
               : 'O modelo anterior ficou sem capacidade no meio da tarefa. Continue a mesma tarefa de onde parou.'
           model = next
-          // mesmo thread (e a conta que estiver melhor): continua de onde parou
+          // mesmo thread e mesma conta: continua de onde parou
           threadId = r.threadId
           tried.delete(accountId)
           continue
@@ -341,9 +319,9 @@ export function createGptServer(ctx: GptServerContext) {
   async function runAgent(args: AgentArgs, extra: unknown, edits: boolean, toolName: string) {
     const conversationId = ctx.conversationId
     const bg = !!args.run_in_background
-    // Acesso total (opção nas Configurações): sem o sandbox do Windows, cada comando sai bem mais rápido
-    // e o UnrealBuildTool compila; o padrão é só a pasta do projeto.
-    const sandbox: CodexSandbox = !edits ? 'read-only' : getSettings().gptEditFullAccess ? 'danger-full-access' : 'workspace-write'
+    // Quem edita roda sem sandbox (escolha do usuário): cada comando sai bem mais rápido e o UnrealBuildTool
+    // compila. Quem só lê fica no sandbox de leitura.
+    const sandbox: CodexSandbox = edits ? 'danger-full-access' : 'read-only'
     // Em segundo plano o pedido MCP acaba logo; quem para o subagente é o Parar (da conversa ou do card).
     const own = new AbortController()
     const signals = [ctx.stopSignal(), bg ? own.signal : (extra as any)?.signal].filter(Boolean) as AbortSignal[]

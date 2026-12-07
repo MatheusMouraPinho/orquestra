@@ -229,6 +229,8 @@ export interface CodexModelInfo {
   efforts: string[]
   defaultEffort: string | null
   isDefault: boolean
+  /** Aceita a fila prioritária da OpenAI (service tier "priority"). */
+  priority: boolean
 }
 
 // ---------------------------------------------------------------- Permissões
@@ -278,10 +280,10 @@ export interface AppSettings {
   unrealWritableRoots: boolean
   /** Outras pastas fora do projeto em que os agentes GPT podem gravar. */
   extraWritableRoots: string[]
-  /** Subagentes GPT de edição rodam sem sandbox (acesso total ao PC): mais rápido e compila a Unreal. */
-  gptEditFullAccess: boolean
   /** Subagente GPT sem capacidade na OpenAI: continua no outro modelo liberado (desligado = espera e tenta o mesmo). */
   gptCapacitySwitch: boolean
+  /** Modo Rápido do Codex ("Fast", service_tier = priority): 1,5–2x mais rápido, maior consumo. Desligado por padrão. */
+  gptPriority: boolean
 }
 
 export type RuntimeKind = 'claude' | 'codex'
@@ -371,7 +373,6 @@ export interface OrquestraApi {
   getSettings(): Promise<AppSettings>
   setSettings(patch: Partial<AppSettings>): Promise<AppSettings>
   /** Pastas da Unreal achadas neste PC que entram no sandbox quando a opção está ligada. */
-  getUnrealWritableRoots(): Promise<string[]>
   getStatus(): Promise<StatusInfo>
   /** Abre uma janela de terminal com `claude auth login` (login da assinatura Claude). */
   claudeLogin(): Promise<void>

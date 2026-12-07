@@ -40,11 +40,6 @@ function engineDataRoots(engineRoot: string): string[] {
   return ['Saved', 'Intermediate', 'DerivedDataCache'].map((sub) => join(engineRoot, 'Engine', sub))
 }
 
-/** Todas as pastas da Unreal deste PC (para mostrar nas Configurações). */
-export function unrealWritableRoots(): string[] {
-  return dedupeExisting([...unrealCommonRoots(), ...[...engineInstalls().values()].flatMap(engineDataRoots)])
-}
-
 function dedupeExisting(paths: string[]): string[] {
   const seen = new Set<string>()
   const out: string[] = []
