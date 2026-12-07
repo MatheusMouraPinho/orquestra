@@ -11,6 +11,11 @@ import type { TurnStartResponse } from './protocol/v2/TurnStartResponse'
 import type { ThreadItem } from './protocol/v2/ThreadItem'
 import type { Turn } from './protocol/v2/Turn'
 
+/** Texto + prints anexados (o Codex lê o arquivo da imagem). */
+function userInput(text: string, images: string[] = []): unknown[] {
+  return [...(text || !images.length ? [{ type: 'text', text, text_elements: [] }] : []), ...images.map((path) => ({ type: 'localImage', path }))]
+}
+
 export interface RunOptions {
   accountId: string
   conversationId: string
@@ -23,11 +28,13 @@ export interface RunOptions {
   sandbox: CodexSandbox
   approvalPolicy: 'never' | 'on-request'
   text: string
+  /** prints anexados (caminhos de arquivo) */
+  images?: string[]
   developerInstructions?: string | null
   signal?: AbortSignal
   onServerRequest?: (method: string, params: any) => Promise<unknown>
   /** Preenchido enquanto o turno roda: manda mais uma mensagem para dentro dele (turn/steer). */
-  steer?: { current: ((text: string) => Promise<void>) | null }
+  steer?: { current: ((text: string, images?: string[]) => Promise<void>) | null }
   /**
    * Modelo sem capacidade na OpenAI: em vez de o Codex esperar ~5 min para tentar de novo, interrompe
    * o turno e devolve capacity=true (quem chamou continua com outro modelo).
@@ -347,7 +354,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
 
     c.request<TurnStartResponse>('turn/start', {
       threadId: tid,
-      input: [{ type: 'text', text: o.text, text_elements: [] }],
+      input: userInput(o.text, o.images),
       ...(o.effort ? { effort: o.effort } : {}),
       ...(o.model ? { model: o.model } : {})
     })
@@ -355,8 +362,8 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
         turnId = r.turn.id
         const expectedTurnId = r.turn.id
         if (o.steer && !finished) {
-          o.steer.current = async (text) => {
-            await c.request('turn/steer', { threadId: tid, input: [{ type: 'text', text, text_elements: [] }], expectedTurnId })
+          o.steer.current = async (text, images) => {
+            await c.request('turn/steer', { threadId: tid, input: userInput(text, images), expectedTurnId })
           }
         }
         if (o.signal?.aborted) onAbort()

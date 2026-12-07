@@ -60,6 +60,12 @@ function createWindow(): BrowserWindow {
   if (snap) {
     win.webContents.once('did-finish-load', () => {
       setTimeout(async () => {
+        // ORQUESTRA_SNAPSHOT_JS: script rodado na janela antes da captura (ex.: abrir um card)
+        const js = process.env.ORQUESTRA_SNAPSHOT_JS
+        if (js) {
+          await win.webContents.executeJavaScript(js).catch((e) => console.log('[snapshot] script falhou:', e))
+          await new Promise((r) => setTimeout(r, 800))
+        }
         const img = await win.webContents.capturePage()
         writeFileSync(snap, img.toPNG())
         console.log('[snapshot] salvo em', snap)

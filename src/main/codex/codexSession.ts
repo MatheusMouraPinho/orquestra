@@ -54,8 +54,8 @@ function mapDecision(method: string, d: PermissionDecision): unknown {
 export class CodexSession {
   private abort: AbortController | null = null
   /** Manda mais uma mensagem para dentro do turno em andamento. */
-  private steer: { current: ((text: string) => Promise<void>) | null } = { current: null }
-  private queued: string[] = []
+  private steer: { current: ((text: string, images?: string[]) => Promise<void>) | null } = { current: null }
+  private queued: { text: string; images: string[] }[] = []
   busy = false
 
   constructor(public readonly conversationId: string) {}
@@ -125,25 +125,25 @@ export class CodexSession {
    * Com o GPT trabalhando, a mensagem entra no turno em andamento (turn/steer); se não der (o turno
    * está acabando), fica na fila e vira o próximo turno.
    */
-  async send(text: string, echo = true): Promise<void> {
+  async send(text: string, images: string[] = [], echo = true): Promise<void> {
     const id = this.conversationId
     const start = this.conv()
     const firstMessage = !start.items.some((i) => i.kind === 'user')
-    if (echo) emit(id, { type: 'item-add', item: { kind: 'user', id: randomUUID(), text, ts: Date.now() } })
+    if (echo) emit(id, { type: 'item-add', item: { kind: 'user', id: randomUUID(), text, ts: Date.now(), ...(images.length ? { images } : {}) } })
     if (this.busy) {
       const steer = this.steer.current
       if (steer) {
         try {
-          await steer(text)
+          await steer(text, images)
           return
         } catch {
           /* o turno já estava fechando: vai para a fila */
         }
       }
-      this.queued.push(text)
+      this.queued.push({ text, images })
       return
     }
-    if (firstMessage) emit(id, { type: 'meta', patch: { title: text.slice(0, 60) } })
+    if (firstMessage) emit(id, { type: 'meta', patch: { title: (text || 'Imagem').slice(0, 60) } })
     this.busy = true
     emit(id, { type: 'busy', busy: true })
     this.abort = new AbortController()
@@ -183,6 +183,7 @@ export class CodexSession {
             sandbox: c.sandbox ?? 'workspace-write',
             approvalPolicy: 'on-request',
             text,
+            images,
             developerInstructions: !sameThread && hasHistory ? transcriptSeed(c) : null,
             signal: this.abort.signal,
             onServerRequest: (m, p) => this.approval(m, p),
@@ -227,7 +228,12 @@ export class CodexSession {
       emit(id, { type: 'busy', busy: false })
       // mensagens mandadas no fim do turno: seguem como o próximo (Parar descarta)
       const next = this.queued.splice(0)
-      if (next.length && !stopped) void this.send(next.join('\n\n'), false)
+      if (next.length && !stopped)
+        void this.send(
+          next.map((q) => q.text).filter(Boolean).join('\n\n'),
+          next.flatMap((q) => q.images),
+          false
+        )
     }
   }
 

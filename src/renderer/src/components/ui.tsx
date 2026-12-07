@@ -109,7 +109,9 @@ export const Icon = {
   chevron: (s?: number) => ico(<path d="m6 9 6 6 6-6" />, s),
   plus: (s?: number) => ico(<path d="M12 5v14M5 12h14" />, s),
   folder: (s?: number) => ico(<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />, s),
-  shield: (s?: number) => ico(<path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6z" />, s)
+  shield: (s?: number) => ico(<path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6z" />, s),
+  pencil: (s?: number) => ico(<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />, s),
+  clip: (s?: number) => ico(<path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" />, s)
 }
 
 // ------------------------------------------------------------------ controles

@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from 'react'
 import type { BgTask, Item } from '@shared/types'
-import { toolLabel } from '@shared/tools'
+import { isClaudeSubagentTool, toolLabel } from '@shared/tools'
 import Markdown from './Markdown'
 import { Badge, Spinner, fmtTokens } from './ui'
 import { effortName } from './options'
@@ -166,10 +166,15 @@ function SubagentBadge({ t }: { t: ToolItem }): React.JSX.Element | null {
   )
 }
 
+/** Ferramenta que vira card (subagente, workflow) em vez de uma linha discreta. */
+function isAgentTool(t: ToolItem, kids: Item[]): boolean {
+  // o subagente GPT vira card desde o início (antes de saber o modelo/conta)
+  return !!t.subagent || kids.length > 0 || t.name === 'Workflow' || /^mcp__gpt__gpt_agent/.test(t.name) || isClaudeSubagentTool(t.name)
+}
+
 const ToolCard = memo(function ToolCard({ t, kids }: { t: ToolItem; kids: Item[] }): React.JSX.Element {
   const isWorkflow = t.name === 'Workflow'
-  // o subagente GPT vira card desde o início (antes de saber o modelo/conta)
-  const isAgent = !!t.subagent || kids.length > 0 || isWorkflow || /^mcp__gpt__gpt_agent/.test(t.name)
+  const isAgent = isAgentTool(t, kids)
   const status = cardStatus(t)
   // tudo começa minimizado: o card abre só quando o usuário clica
   const [open, setOpen] = useState(false)
@@ -268,7 +273,7 @@ const ToolCard = memo(function ToolCard({ t, kids }: { t: ToolItem; kids: Item[]
       )}
     </div>
   )
-})
+}, (a, b) => a.t === b.t && sameItems(a.kids, b.kids))
 
 const Thinking = memo(function Thinking({ text }: { text: string }): React.JSX.Element | null {
   const [open, setOpen] = useState(false)
@@ -283,47 +288,223 @@ const Thinking = memo(function Thinking({ text }: { text: string }): React.JSX.E
   )
 })
 
-function SingleItem({ item, kids }: { item: Item; kids: Item[] }): React.JSX.Element | null {
-  switch (item.kind) {
-    case 'user':
-      return (
-        <div className="my-4 flex justify-end">
-          <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-panel2 px-4 py-2.5">{item.text}</div>
+/** Print anexado: lido do disco pelo app (com cache) e aberto em tela cheia no clique. */
+const imageCache = new Map<string, Promise<string | null>>()
+function AttachedImage({ path }: { path: string }): React.JSX.Element | null {
+  const [src, setSrc] = useState<string | null>(null)
+  const [big, setBig] = useState(false)
+  useEffect(() => {
+    let p = imageCache.get(path)
+    if (!p) {
+      p = window.api.readAttachment(path).catch(() => null)
+      imageCache.set(path, p)
+    }
+    let live = true
+    void p.then((s) => live && setSrc(s))
+    return () => {
+      live = false
+    }
+  }, [path])
+  if (!src) return <div className="h-24 w-32 rounded-lg bg-panel" />
+  return (
+    <>
+      <img src={src} className="max-h-48 max-w-[260px] cursor-zoom-in rounded-lg border border-line object-contain" onClick={() => setBig(true)} />
+      {big && (
+        <div className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/80 p-6" onClick={() => setBig(false)}>
+          <img src={src} className="max-h-full max-w-full rounded-lg object-contain" />
         </div>
-      )
-    case 'text':
-      return item.text ? <Markdown text={item.text} /> : null
-    case 'thinking':
-      return <Thinking text={item.text} />
-    case 'tool':
-      return <ToolCard t={item} kids={kids} />
-    case 'notice':
-      return (
-        <div
-          className={`my-2 rounded-md border px-3 py-2 text-[13px] ${
-            item.level === 'error' ? 'border-danger/40 bg-danger/10 text-danger' : item.level === 'warn' ? 'border-warn/40 bg-warn/10 text-warn' : 'border-line bg-panel text-muted'
-          }`}
-        >
-          {item.text}
-          {item.fix && <RuntimeFix kind={item.fix} error={item.text} />}
-        </div>
-      )
-    case 'turn-end':
-      return (
-        <div className="mb-2 mt-1 text-[11.5px] text-faint">
-          {item.durationMs != null && `${(item.durationMs / 1000).toFixed(1)} s`}
-          {item.inputTokens != null && ` · ${fmtTokens(item.inputTokens)} entrada`}
-          {item.outputTokens != null && ` · ${fmtTokens(item.outputTokens)} saída`}
-        </div>
-      )
-  }
+      )}
+    </>
+  )
 }
+
+type NoticeItem = Extract<Item, { kind: 'notice' }>
+
+function NoticeBox({ item, extra }: { item: NoticeItem; extra?: React.ReactNode }): React.JSX.Element {
+  return (
+    <div
+      className={`my-2 rounded-md border px-3 py-2 text-[13px] ${
+        item.level === 'error' ? 'border-danger/40 bg-danger/10 text-danger' : item.level === 'warn' ? 'border-warn/40 bg-warn/10 text-warn' : 'border-line bg-panel text-muted'
+      }`}
+    >
+      {item.text}
+      {extra}
+      {item.fix && <RuntimeFix kind={item.fix} error={item.text} />}
+    </div>
+  )
+}
+
+/** Avisos seguidos do mesmo tipo (ex.: "sem capacidade" repetido): mostra o último e guarda os outros. */
+const NoticeRun = memo(
+  function NoticeRun({ items }: { items: NoticeItem[] }): React.JSX.Element {
+    const [open, setOpen] = useState(false)
+    const last = items[items.length - 1]
+    if (items.length === 1) return <NoticeBox item={last} />
+    return (
+      <>
+        {open && items.slice(0, -1).map((n) => <NoticeBox key={n.id} item={n} />)}
+        <NoticeBox
+          item={last}
+          extra={
+            <button className="ml-2 text-[11.5px] opacity-70 hover:opacity-100" onClick={() => setOpen(!open)}>
+              {open ? 'esconder anteriores' : `+${items.length - 1} ${items.length === 2 ? 'aviso anterior' : 'avisos anteriores'}`}
+            </button>
+          }
+        />
+      </>
+    )
+  },
+  (a, b) => sameItems(a.items, b.items)
+)
+
+/** Tipo de ação para o resumo do grupo ("4 leituras · 2 comandos"). */
+const KINDS: [test: RegExp, one: string, many: string][] = [
+  [/^Read$/, 'leitura', 'leituras'],
+  [/^(Bash|PowerShell|Comando)$/, 'comando', 'comandos'],
+  [/^(Edit|MultiEdit|Write|NotebookEdit|Editar arquivos)$/, 'edição', 'edições'],
+  [/^(Grep|Glob)$/, 'busca', 'buscas'],
+  [/^(WebSearch|WebFetch|Busca web)$/, 'consulta na web', 'consultas na web']
+]
+
+function activitySummary(tools: ToolItem[], thinking: boolean): string {
+  const counts = new Map<string, [number, string, string]>()
+  for (const t of tools) {
+    const k = KINDS.find(([re]) => re.test(t.name)) ?? [null, 'ação', 'ações']
+    const c = counts.get(k[1]) ?? [0, k[1], k[2]]
+    c[0]++
+    counts.set(k[1], c)
+  }
+  const parts = [...counts.values()].map(([n, one, many]) => `${n} ${n === 1 ? one : many}`)
+  if (thinking) parts.push('raciocínio')
+  return parts.join(' · ')
+}
+
+/**
+ * Comandos, leituras e raciocínio seguidos viram uma linha só, fechada (abre pela setinha):
+ * o chat fica nas respostas. Enquanto roda, mostra a ação atual.
+ */
+const ActivityGroup = memo(
+  function ActivityGroup({ items }: { items: Item[] }): React.JSX.Element {
+    const [open, setOpen] = useState(false)
+    const tools = items.filter((i): i is ToolItem => i.kind === 'tool')
+    const running = [...tools].reverse().find((t) => t.status === 'running')
+    const errors = tools.filter((t) => t.status === 'error').length
+    return (
+      <div className="my-px">
+        <button
+          className="group flex w-full items-center gap-2 rounded px-1.5 py-0.5 text-left text-[12px] text-faint hover:bg-panel hover:text-muted"
+          onClick={() => setOpen(!open)}
+        >
+          <span className="flex w-3 shrink-0 justify-center text-[11px]">{running ? <Spinner className="text-muted" /> : open ? '▾' : '▸'}</span>
+          <span className="shrink-0">{activitySummary(tools, items.some((i) => i.kind === 'thinking'))}</span>
+          {running ? (
+            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
+              — {toolLabel(running.name)} {running.title}
+            </span>
+          ) : (
+            <span className="flex-1" />
+          )}
+          {errors > 0 && <span className="shrink-0 text-[11px] text-danger/70">{errors} com erro</span>}
+        </button>
+        {open && (
+          <div className="mb-1 ml-[11px] border-l border-line pl-2">
+            {items.map((it) => (it.kind === 'tool' ? <ToolCard key={it.id} t={it} kids={EMPTY} /> : it.kind === 'thinking' ? <Thinking key={it.id} text={it.text} /> : null))}
+          </div>
+        )}
+      </div>
+    )
+  },
+  (a, b) => sameItems(a.items, b.items)
+)
+
+const SingleItem = memo(
+  function SingleItem({ item, kids }: { item: Item; kids: Item[] }): React.JSX.Element | null {
+    switch (item.kind) {
+      case 'user':
+        return (
+          <div className="my-4 flex flex-col items-end gap-1.5">
+            {item.images?.length ? (
+              <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+                {item.images.map((p) => (
+                  <AttachedImage key={p} path={p} />
+                ))}
+              </div>
+            ) : null}
+            {item.text && <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-panel2 px-4 py-2.5">{item.text}</div>}
+          </div>
+        )
+      case 'text':
+        return item.text ? <Markdown text={item.text} /> : null
+      case 'thinking':
+        return <Thinking text={item.text} />
+      case 'tool':
+        return <ToolCard t={item} kids={kids} />
+      case 'notice':
+        return <NoticeBox item={item} />
+      case 'turn-end':
+        return (
+          <div className="mb-2 mt-1 text-[11.5px] text-faint">
+            {item.durationMs != null && `${(item.durationMs / 1000).toFixed(1)} s`}
+            {item.inputTokens != null && ` · ${fmtTokens(item.inputTokens)} entrada`}
+            {item.outputTokens != null && ` · ${fmtTokens(item.outputTokens)} saída`}
+          </div>
+        )
+    }
+  },
+  (a, b) => a.item === b.item && sameItems(a.kids, b.kids)
+)
+
+function sameItems(a: Item[], b: Item[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+type Block =
+  | { kind: 'one'; key: string; item: Item; kids: Item[] }
+  | { kind: 'activity'; key: string; items: Item[] }
+  | { kind: 'notices'; key: string; items: NoticeItem[] }
+
+/** Item que não aparece (raciocínio/texto ainda vazio): não separa os grupos. */
+function blank(it: Item): boolean {
+  return (it.kind === 'thinking' || it.kind === 'text') && !it.text.trim()
+}
+
+function toBlocks(roots: Item[], childrenOf: Map<string, Item[]>): Block[] {
+  const blocks: Block[] = []
+  for (const it of roots) {
+    if (blank(it)) continue
+    const kids = collect(it.id, childrenOf)
+    const last = blocks[blocks.length - 1]
+    if (it.kind === 'thinking' || (it.kind === 'tool' && !it.task && !isAgentTool(it, kids))) {
+      if (last?.kind === 'activity') last.items.push(it)
+      else blocks.push({ kind: 'activity', key: `g-${it.id}`, items: [it] })
+    } else if (it.kind === 'notice' && !it.fix) {
+      if (last?.kind === 'notices' && last.items[0].level === it.level) last.items.push(it)
+      else blocks.push({ kind: 'notices', key: `n-${it.id}`, items: [it] })
+    } else blocks.push({ kind: 'one', key: it.id, item: it, kids })
+  }
+  return blocks
+}
+
+function BlockView({ b }: { b: Block }): React.JSX.Element | null {
+  if (b.kind === 'one') return <SingleItem item={b.item} kids={b.kids} />
+  if (b.kind === 'notices') return <NoticeRun items={b.items} />
+  // um item sozinho fica como está (uma linha); dois ou mais viram um grupo
+  if (b.items.length === 1) return <SingleItem item={b.items[0]} kids={EMPTY} />
+  return <ActivityGroup items={b.items} />
+}
+
+/** Conversa longa: mostra só o fim; o resto entra pelo botão (o chat não pesa com o tamanho). */
+const PAGE = 150
 
 /**
  * Renderiza uma lista de itens. Os filhos (parentId) aparecem dentro do card do pai.
  * `all` = lista completa (para achar filhos); null quando `items` já são os filhos.
  */
 export function ItemList({ items, all }: { items: Item[]; all: Item[] | null }): React.JSX.Element {
+  const [shown, setShown] = useState(PAGE)
   const source = all ?? items
   const ids = new Set(source.map((i) => i.id))
   const childrenOf = new Map<string, Item[]>()
@@ -335,19 +516,24 @@ export function ItemList({ items, all }: { items: Item[]; all: Item[] | null }):
       childrenOf.set(p, arr)
     }
   }
-  const roots = all
-    ? items.filter((it) => {
-        const p = 'parentId' in it ? it.parentId : null
-        return !p || !ids.has(p)
-      })
-    : items.filter((it) => {
-        const p = 'parentId' in it ? it.parentId : null
-        return !p || !ids.has(p) || !items.some((x) => x.id === p)
-      })
+  const own = all ? null : new Set(items.map((i) => i.id))
+  const roots = items.filter((it) => {
+    const p = 'parentId' in it ? it.parentId : null
+    return !p || !ids.has(p) || (own !== null && !own.has(p))
+  })
+  const blocks = toBlocks(roots, childrenOf)
+  const hidden = Math.max(0, blocks.length - shown)
   return (
     <>
-      {roots.map((it) => (
-        <SingleItem key={it.id} item={it} kids={collect(it.id, childrenOf)} />
+      {hidden > 0 && (
+        <div className="mb-3 flex justify-center">
+          <button className="rounded-md border border-line px-3 py-1 text-[12px] text-muted hover:text-fg" onClick={() => setShown((n) => n + PAGE)}>
+            Mostrar anteriores ({hidden})
+          </button>
+        </div>
+      )}
+      {(hidden ? blocks.slice(hidden) : blocks).map((b) => (
+        <BlockView key={b.key} b={b} />
       ))}
     </>
   )

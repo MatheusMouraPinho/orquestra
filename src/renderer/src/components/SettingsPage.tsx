@@ -131,6 +131,12 @@ export default function SettingsPage(): React.JSX.Element {
               <Toggle checked={draft.gptEditFullAccess} color="gpt" onChange={(v) => set('gptEditFullAccess', v)} />
             </SettingRow>
             <SettingRow
+              title="Trocar de modelo quando faltar capacidade"
+              description="Se o modelo que o Claude escolheu ficar sem capacidade na OpenAI, o subagente continua no outro modelo liberado. Desligado: fica no mesmo modelo e tenta de novo em 1 min (depois 2, 4… até 5 min)."
+            >
+              <Toggle checked={draft.gptCapacitySwitch} color="gpt" onChange={(v) => set('gptCapacitySwitch', v)} />
+            </SettingRow>
+            <SettingRow
               title="Pastas da Unreal no sandbox"
               description="Com sandbox, deixa os agentes GPT gravarem nas pastas de cache e log da Unreal (UnrealBuildTool, UBA, DDC), para o dotnet.exe não travar com janela de erro. Só vale em pastas com projeto da Unreal e só a engine do projeto (cada pasta liberada deixa os comandos mais lentos)."
             >

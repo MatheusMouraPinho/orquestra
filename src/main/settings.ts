@@ -20,6 +20,7 @@ const DEFAULTS: AppSettings = {
   unrealWritableRoots: true,
   extraWritableRoots: [],
   gptEditFullAccess: false,
+  gptCapacitySwitch: false,
   lastChat: null
 }
 

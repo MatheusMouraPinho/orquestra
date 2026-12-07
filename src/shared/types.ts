@@ -39,7 +39,7 @@ export interface BgTask {
 }
 
 export type Item =
-  | { kind: 'user'; id: string; text: string; ts: number }
+  | { kind: 'user'; id: string; text: string; ts: number; /** prints anexados (arquivos na pasta de dados) */ images?: string[] }
   | { kind: 'text'; id: string; text: string; parentId?: string | null }
   | { kind: 'thinking'; id: string; text: string; parentId?: string | null }
   | {
@@ -271,6 +271,8 @@ export interface AppSettings {
   extraWritableRoots: string[]
   /** Subagentes GPT de edição rodam sem sandbox (acesso total ao PC): mais rápido e compila a Unreal. */
   gptEditFullAccess: boolean
+  /** Subagente GPT sem capacidade na OpenAI: continua no outro modelo liberado (desligado = espera e tenta o mesmo). */
+  gptCapacitySwitch: boolean
 }
 
 export type RuntimeKind = 'claude' | 'codex'
@@ -319,7 +321,10 @@ export interface OrquestraApi {
   deleteConversation(id: string): Promise<void>
   renameConversation(id: string, title: string): Promise<void>
   updateConversation(id: string, patch: Partial<ConversationMeta>): Promise<ConversationMeta | null>
-  send(id: string, text: string): Promise<void>
+  /** images = data URLs de prints colados/anexados */
+  send(id: string, text: string, images?: string[]): Promise<void>
+  /** Print anexado (caminho de um item 'user') como data URL. */
+  readAttachment(path: string): Promise<string | null>
   stop(id: string): Promise<void>
   /** Para uma tarefa em segundo plano (workflow, subagente) sem parar a conversa. */
   stopTask(id: string, taskId: string): Promise<void>
@@ -342,6 +347,8 @@ export interface OrquestraApi {
   moveAccount(id: string, dir: -1 | 1): Promise<void>
   refreshAccount(id: string): Promise<CodexAccountInfo>
   setAccountLimited(id: string, limited: boolean): Promise<void>
+  /** Nome exibido da conta (vazio = o e-mail sem o domínio). */
+  renameAccount(id: string, name: string): Promise<void>
   onAccountsChanged(cb: (accounts: CodexAccountInfo[]) => void): () => void
   refreshAllAccounts(): Promise<void>
   listCodexModels(): Promise<CodexModelInfo[]>

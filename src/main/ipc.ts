@@ -8,6 +8,7 @@ import * as accounts from './codex/accounts'
 import { unrealWritableRoots } from './codex/writableRoots'
 import { getSettings, setSettings } from './settings'
 import { dataDir } from './paths'
+import { readImage, removeAttachments, saveImages } from './attachments'
 import { downloadRuntime, refreshRuntime, runtimeReady, runtimeStatus } from './runtime'
 import { claudeAuthStatus, claudeLogin, claudeLogout, getClaudeUsage, refreshClaudeUsage } from './claude/usage'
 
@@ -29,6 +30,7 @@ export function registerIpc(): void {
   handle('conv:delete', (id: string) => {
     disposeSession(id)
     store.deleteConversation(id)
+    removeAttachments(id)
   })
   handle('conv:rename', (id: string, title: string) => {
     emit(id, { type: 'meta', patch: { title } })
@@ -45,13 +47,22 @@ export function registerIpc(): void {
     const { items, ...meta } = next
     return meta
   })
-  handle('conv:send', async (id: string, text: string) => {
+  handle('conv:send', async (id: string, text: string, images?: string[]) => {
     const s = getSession(id)
+    // prints colados/anexados: ficam gravados com a conversa (o Claude recebe a imagem, o Codex o arquivo)
+    let paths: string[]
+    try {
+      paths = saveImages(id, images)
+    } catch (e) {
+      emit(id, { type: 'item-add', item: { kind: 'notice', id: `err-${Date.now()}`, level: 'error', text: (e as Error).message } })
+      return
+    }
     // não bloqueia o IPC até o fim do turno
-    void s.send(text).catch((e: Error) =>
+    void s.send(text, paths).catch((e: Error) =>
       emit(id, { type: 'item-add', item: { kind: 'notice', id: `err-${Date.now()}`, level: 'error', text: e.message, fix: (e as any).fix } })
     )
   })
+  handle('att:read', (path: string) => readImage(path))
   handle('conv:stop', async (id: string) => {
     await getSession(id).stop()
   })
@@ -75,6 +86,7 @@ export function registerIpc(): void {
   handle('acc:remove', (id: string) => accounts.removeAccount(id))
   handle('acc:move', (id: string, dir: -1 | 1) => accounts.moveAccount(id, dir))
   handle('acc:refresh', (id: string) => accounts.refreshAccount(id))
+  handle('acc:rename', (id: string, name: string) => accounts.renameAccount(id, String(name ?? '')))
   handle('acc:limited', (id: string, limited: boolean) =>
     accounts.setLimited(id, limited ? Date.now() + 60 * 60_000 : null)
   )

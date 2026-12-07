@@ -152,9 +152,22 @@ export const useStore = create<State>((set, get) => ({
       }))
       return
     }
-    const cur = get().current
-    if (cur && cur.id === cid) {
-      set({ current: { ...cur, items: applyEvent(cur.items, ev) } })
-    }
+    // o streaming manda dezenas de eventos por segundo: junta os de ~1 quadro e redesenha uma vez só
+    queued.push({ cid, ev })
+    if (!flushTimer) flushTimer = setTimeout(flush, 16)
   }
 }))
+
+let queued: { cid: string; ev: ChatEvent }[] = []
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+
+function flush(): void {
+  flushTimer = null
+  const evs = queued
+  queued = []
+  const cur = useStore.getState().current
+  if (!cur) return
+  let items = cur.items
+  for (const { cid, ev } of evs) if (cid === cur.id) items = applyEvent(items, ev)
+  if (items !== cur.items) useStore.setState({ current: { ...cur, items } })
+}

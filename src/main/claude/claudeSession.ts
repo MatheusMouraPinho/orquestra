@@ -10,6 +10,7 @@ import { askPermission, denyPendingFor, emit } from '../bus'
 import { getConversation } from '../store/conversations'
 import { runtimePath, runtimeReady } from '../runtime'
 import { listCodexModels } from '../codex/accounts'
+import { imageType } from '../attachments'
 import { noteRateLimitEvent, refreshClaudeUsage } from './usage'
 import {
   createGptServer,
@@ -22,6 +23,14 @@ import {
   subagentSystemPrompt,
   type AgentOutcome
 } from './gptSubagents'
+
+/** Mensagem com prints anexados: as imagens vão antes do texto, como no Claude Code. */
+function withImages(text: string, images: string[]): SDKUserMessage['message']['content'] {
+  return [
+    ...images.map((p) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: imageType(p), data: readFileSync(p).toString('base64') } })),
+    ...(text ? [{ type: 'text' as const, text }] : [])
+  ]
+}
 
 const MAX_OUTPUT = 40_000
 const EFFORTS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -735,21 +744,21 @@ export class ClaudeSession {
    * Manda uma mensagem. Com o Claude trabalhando ela não espera o fim: entra na próxima pausa do turno
    * (entre uma ferramenta e outra), como no Claude Code; se o turno acabar antes, vira o próximo turno.
    */
-  async send(text: string): Promise<void> {
+  async send(text: string, images: string[] = []): Promise<void> {
     const id = this.conversationId
     const first = !this.conv().items.some((i) => i.kind === 'user')
     const during = this.busy
     if (this.stopCtrl.signal.aborted) this.stopCtrl = new AbortController()
     await this.ensureQuery()
-    emit(id, { type: 'item-add', item: { kind: 'user', id: randomUUID(), text, ts: Date.now() } })
-    if (first) emit(id, { type: 'meta', patch: { title: text.slice(0, 60) } })
+    emit(id, { type: 'item-add', item: { kind: 'user', id: randomUUID(), text, ts: Date.now(), ...(images.length ? { images } : {}) } })
+    if (first) emit(id, { type: 'meta', patch: { title: (text || 'Imagem').slice(0, 60) } })
     if (!during) {
       this.pendingTurns++
       emit(id, { type: 'busy', busy: true })
     }
     this.input!.push({
       type: 'user',
-      message: { role: 'user', content: text },
+      message: { role: 'user', content: images.length ? withImages(text, images) : text },
       parent_tool_use_id: null,
       origin: { kind: 'human' },
       ...(during ? { priority: 'next' as const } : {})

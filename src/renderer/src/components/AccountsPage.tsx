@@ -7,6 +7,50 @@ import RuntimeBanner from './Runtime'
 
 // ------------------------------------------------------------------ peças
 
+/** Nome da conta: clique no lápis para trocar (vazio = volta ao e-mail). */
+function AccountName({ a }: { a: CodexAccountInfo }): React.JSX.Element {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState(a.label)
+  const save = (): void => {
+    setEditing(false)
+    if (value.trim() !== a.label) void window.api.renameAccount(a.id, value)
+  }
+  if (editing)
+    return (
+      <input
+        autoFocus
+        maxLength={40}
+        className="min-w-0 flex-1 rounded border border-line bg-panel2 px-1.5 py-0.5 text-[14px] font-medium outline-none focus:border-faint"
+        value={value}
+        placeholder={shortEmail(a.email) ?? ''}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={save}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+          if (e.key === 'Escape') {
+            setValue(a.label)
+            setEditing(false)
+          }
+        }}
+      />
+    )
+  return (
+    <span className="group/name flex min-w-0 items-center gap-1">
+      <span className="truncate font-medium">{a.label}</span>
+      <button
+        className="shrink-0 rounded p-0.5 text-faint opacity-0 hover:text-fg group-hover/name:opacity-100"
+        title="Renomear conta"
+        onClick={() => {
+          setValue(a.label)
+          setEditing(true)
+        }}
+      >
+        {Icon.pencil(12)}
+      </button>
+    </span>
+  )
+}
+
 function cleanError(e: unknown): string {
   return String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }
@@ -271,9 +315,11 @@ function CodexCard({ a, all, first, last }: { a: CodexAccountInfo; all: CodexAcc
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-[12px] text-faint">#{a.priority + 1}</span>
-            <span className={`truncate font-medium ${a.email ? '' : 'text-muted'}`}>
-              {a.email ? a.label : a.loginPending ? 'Nova conta' : 'Conta sem login'}
-            </span>
+            {a.email ? (
+              <AccountName a={a} />
+            ) : (
+              <span className="truncate font-medium text-muted">{a.loginPending ? 'Nova conta' : 'Conta sem login'}</span>
+            )}
           </div>
           <div className="truncate text-[12px] text-faint">
             {a.email ? [a.email, a.workspaceName].filter(Boolean).join(' · ') : a.loginPending ? 'Aguardando o login no navegador' : 'Faça login para usar'}

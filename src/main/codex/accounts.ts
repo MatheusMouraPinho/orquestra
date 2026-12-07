@@ -23,6 +23,8 @@ interface StoredAccount {
   id: string
   /** Nome antigo (não é mais usado: o nome exibido é o e-mail). */
   label?: string
+  /** Nome dado pelo usuário (vazio = o e-mail sem o domínio). */
+  name?: string | null
   priority: number
   limitedUntil: number | null
   email: string | null
@@ -173,6 +175,7 @@ function writeAccountConfig(id: string): void {
 
 /** Nome exibido: o e-mail sem o domínio (o plano aparece à parte, no botão de alternar). */
 function displayName(a: StoredAccount): string {
+  if (a.name?.trim()) return a.name.trim()
   return shortEmail(a.email) ?? (activeLogin?.accountId === a.id ? 'Nova conta (fazendo login…)' : 'Conta sem login')
 }
 
@@ -265,6 +268,14 @@ export async function removeAccount(id: string): Promise<void> {
   await h?.client.stopAndWait()
   // Se o Windows ainda segurar algum arquivo, a pasta fica para a limpeza da próxima abertura
   await rmWithRetry(accountHome(id))
+}
+
+/** Nome dado pelo usuário; vale também para o outro plano guardado do mesmo e-mail. Vazio = volta ao e-mail. */
+export function renameAccount(id: string, name: string): void {
+  const a = stored(id)
+  const clean = name.trim().slice(0, 40) || null
+  for (const x of load()) if (x.id === id || (a.email && x.email === a.email)) x.name = clean
+  save()
 }
 
 export function setLimited(id: string, until: number | null): void {

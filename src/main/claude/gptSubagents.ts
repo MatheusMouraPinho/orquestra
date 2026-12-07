@@ -50,6 +50,28 @@ function locateThread(threadId: string): void {
 /** Quanto da resposta final do GPT volta para o Claude (o card mostra tudo). */
 const GPT_REPLY_MAX = 20_000
 
+/** Intervalo mínimo antes de tentar de novo um modelo que ficou sem capacidade (dobra se ele segue cheio). */
+const CAPACITY_RETRY_MS = 60_000
+const CAPACITY_RETRY_MAX_MS = 5 * 60_000
+
+function fmtWait(secs: number): string {
+  return secs >= 90 ? `${Math.round(secs / 60)} min` : `${secs} s`
+}
+
+/** Espera que acaba antes se o subagente for parado. */
+function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
+    const t = setTimeout(done, ms)
+    function done(): void {
+      clearTimeout(t)
+      signal?.removeEventListener('abort', done)
+      resolve()
+    }
+    signal?.addEventListener('abort', done, { once: true })
+  })
+}
+
 const SUBAGENT_INSTRUCTIONS = [
   'Você é um subagente chamado por outro agente de IA (Claude), que coordena o trabalho.',
   'Execute a tarefa de forma autônoma, sem fazer perguntas — não há humano lendo suas mensagens intermediárias.',
@@ -163,9 +185,12 @@ export function createGptServer(ctx: GptServerContext) {
     const conversationId = ctx.conversationId
     const tried = new Set<string>()
     let threadId = args.thread_id ?? null
-    // modelo sem capacidade na OpenAI: segue no outro modelo liberado (o Codex esperaria ~5 min)
+    // Modelo sem capacidade na OpenAI: o app mesmo tenta de novo (1 min, 2, 4… até 5) em vez de esperar o
+    // Codex (~5 min a cada vez). Fica no modelo escolhido; com a opção ligada, reveza com o outro modelo liberado.
+    const switchModels = getSettings().gptCapacitySwitch && models.length > 1
     let model = args.model
-    const usedModels = new Set([model])
+    const fullAt = new Map<string, number>()
+    let quickFails = 0
     let text = args.prompt
     const pinned = ctx.config.gptAccountId
     for (;;) {
@@ -189,6 +214,7 @@ export function createGptServer(ctx: GptServerContext) {
         patch: { subagent: { provider: 'codex', model, accountId, accountLabel: accountLabel(accountId), effort } }
       })
       agentStarted(accountId)
+      const turnStart = Date.now()
       try {
         const r = await runCodexTurn({
           accountId,
@@ -204,22 +230,45 @@ export function createGptServer(ctx: GptServerContext) {
           text,
           developerInstructions: SUBAGENT_INSTRUCTIONS,
           signal,
-          abortOnCapacity: models.some((m) => !usedModels.has(m))
+          abortOnCapacity: true
         })
         threadAccount.set(r.threadId, accountId)
         if (r.threadPath) threadPath.set(r.threadId, r.threadPath)
         if (r.capacity && !signal?.aborted) {
-          const next = models.find((m) => !usedModels.has(m))!
+          const now = Date.now()
+          fullAt.set(model, now)
+          // turno que caiu logo no começo: os modelos estão todos cheios, espera mais antes de tentar de novo
+          quickFails = now - turnStart < 30_000 ? quickFails + 1 : 0
+          // trocando: o modelo que está há mais tempo sem faltar capacidade (o que nunca faltou vem primeiro)
+          const next = switchModels ? (models.filter((m) => m !== model).sort((a, b) => (fullAt.get(a) ?? 0) - (fullAt.get(b) ?? 0))[0] ?? model) : model
+          const gap = Math.min(CAPACITY_RETRY_MS * 2 ** Math.max(0, quickFails - 1), CAPACITY_RETRY_MAX_MS)
+          const wait = Math.max(0, gap - (now - (fullAt.get(next) ?? 0)))
+          const secs = Math.round(wait / 1000)
           emit(conversationId, {
             type: 'item-add',
-            item: { kind: 'notice', id: randomUUID(), level: 'warn', parentId, text: `${model} está sem capacidade na OpenAI agora — continuando com ${next}.` }
+            item: {
+              kind: 'notice',
+              id: randomUUID(),
+              level: 'warn',
+              parentId,
+              text:
+                next === model
+                  ? `${model} está sem capacidade na OpenAI agora — tentando de novo em ${fmtWait(secs)}.`
+                  : wait
+                    ? `${model} e ${next} estão sem capacidade na OpenAI agora — tentando ${next} em ${fmtWait(secs)}.`
+                    : `${model} está sem capacidade na OpenAI agora — continuando com ${next}.`
+            }
           })
-          usedModels.add(next)
+          if (wait) await pause(wait, signal)
+          if (signal?.aborted) return { status: 'stopped', text: 'Subagente GPT parado enquanto esperava capacidade na OpenAI.', finalText: '' }
           model = next
           // mesmo thread e mesma conta: o novo modelo continua de onde o outro parou
           threadId = r.threadId
           tried.delete(accountId)
-          text = 'O modelo anterior ficou sem capacidade no meio da tarefa. Continue a mesma tarefa de onde parou.'
+          text =
+            next === model
+              ? 'A OpenAI ficou sem capacidade no meio da tarefa. Continue a mesma tarefa de onde parou.'
+              : 'O modelo anterior ficou sem capacidade no meio da tarefa. Continue a mesma tarefa de onde parou.'
           continue
         }
         if (r.usageLimit) {

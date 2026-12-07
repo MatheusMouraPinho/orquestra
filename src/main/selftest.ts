@@ -1,4 +1,5 @@
-import { app } from 'electron'
+import { app, nativeImage } from 'electron'
+import { saveImages } from './attachments'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -36,6 +37,7 @@ const SUB_OFF: SubagentConfig = { enabled: false, preset: 'gpt', gptModels: [], 
  *  ultracode  abre com "Subagentes: Claude" (ultracode), desliga e religa ao vivo; confere no registro do Claude Code
  *  ultracode-real  Opus 5.5 + Subagentes Claude corrigindo um projeto com bugs e escrevendo testes (gasta de verdade)
  *  background subagente Claude em segundo plano: o card acompanha e o Claude responde sozinho quando ele termina
+ *  image-claude / image-codex  print anexado (quadrado vermelho): o modelo tem que dizer a cor
  */
 export async function runSelfTest(kind: string): Promise<void> {
   const out = process.env.ORQUESTRA_SELFTEST_OUT ?? join(app.getPath('userData'), `selftest-${kind}.json`)
@@ -76,6 +78,8 @@ export async function runSelfTest(kind: string): Promise<void> {
     const between: Record<number, (id: string) => Promise<void>> = {}
     /** during[i] roda junto com o turno i (depois do envio). */
     const during: Record<number, (id: string) => Promise<void>> = {}
+    /** images[i] = prints (data URL) anexados ao prompt i. */
+    const images: Record<number, string[]> = {}
 
     if (kind === 'codex' || kind === 'fallback') {
       if (!logged.length) throw new Error('nenhuma conta Codex logada')
@@ -165,6 +169,16 @@ export async function runSelfTest(kind: string): Promise<void> {
         result.midTurnBusy = getSession(id).busy
         await getSession(id).send('Ah, e inclua a palavra BANANA na sua próxima resposta.')
       }
+    } else if (kind === 'image-claude' || kind === 'image-codex') {
+      // quadrado vermelho 64x64 (BGRA)
+      const px = Buffer.alloc(64 * 64 * 4)
+      for (let i = 0; i < px.length; i += 4) px.set([0, 0, 255, 255], i)
+      images[0] = ['data:image/png;base64,' + nativeImage.createFromBitmap(px, { width: 64, height: 64 }).toPNG().toString('base64')]
+      input =
+        kind === 'image-claude'
+          ? { provider: 'claude', cwd, model: 'haiku', permissionMode: 'auto', subagents: SUB_OFF }
+          : { provider: 'codex', cwd, model: process.env.ORQUESTRA_SELFTEST_MODEL || 'gpt-6.2-astra', accountId: logged[0]?.id ?? null, sandbox: 'read-only', effort: 'low' }
+      prompts = ['Qual é a cor da imagem anexada? Responda só a cor, em português.']
     } else if (kind === 'ultracode-real') {
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')
       const dir = join('D:\\Orquestra', `teste-ultra-${stamp}`)
@@ -188,7 +202,9 @@ export async function runSelfTest(kind: string): Promise<void> {
     for (const [i, prompt] of prompts.entries()) {
       if (between[i]) await between[i](conv.id)
       const t0 = Date.now()
-      await s.send(prompt)
+      // a conversa GPT só devolve no fim do turno: não espera aqui para o limite de tempo valer
+      const sending = s.send(prompt, images[i] ? saveImages(conv.id, images[i]) : []).catch((e) => (result.sendError = String(e)))
+      if (s instanceof ClaudeSession) await sending
       const side = during[i]?.(conv.id).catch((e) => (result.duringError = String(e)))
       const deadline = Date.now() + Number(process.env.ORQUESTRA_SELFTEST_TIMEOUT_MIN ?? 8) * 60_000
       let firstReplyMs = 0
@@ -248,6 +264,12 @@ export async function runSelfTest(kind: string): Promise<void> {
         toolTimes: c.items.filter((i) => i.kind === 'tool').map((i) => [(i as any).name, (i as any).startedAt ? 'start' : '-', (i as any).endedAt ? 'end' : '-'])
       }
       result.ok = result.ok && gpt.length === 2 && gpt.every((t) => t.status === 'completed') && top.some((t) => /banana/i.test(t))
+    }
+    if (kind.startsWith('image-')) {
+      const user = c.items.find((i) => i.kind === 'user') as any
+      const reply = c.items.filter((i) => i.kind === 'text' && !(i as any).parentId).map((i) => (i as any).text as string).join(' ')
+      result.image = { attached: user?.images ?? null, reply }
+      result.ok = result.ok && !!user?.images?.length && /vermelh/i.test(reply)
     }
     if (kind === 'ultracode-real') {
       // o painel de uso demora um pouco para refletir o gasto

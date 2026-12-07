@@ -10,6 +10,7 @@ import { subagentMode } from '@shared/subagents'
 import { accountOptions, codexEffortOptions, codexModelOptions, effectiveClaudeModel, MODELS_SHOWN, permissionOptions, SANDBOXES } from './options'
 import ClaudeAuthBanner from './ClaudeAuthBanner'
 import RuntimeBanner from './Runtime'
+import { AttachmentStrip, useAttachments } from './Attachments'
 
 /** "Contexto 52k / 400k" ao lado do Enviar. */
 function ContextSize({ meta }: { meta: ConversationMeta }): React.JSX.Element | null {
@@ -71,7 +72,7 @@ export default function ChatView(): React.JSX.Element {
               <div className="mt-1 font-mono text-[12px] text-faint">{current.cwd}</div>
             </div>
           )}
-          <ItemList items={current.items} all={current.items} />
+          <ItemList key={current.id} items={current.items} all={current.items} />
           {isBusy && (
             <div className="my-3 flex items-center gap-2 text-[12.5px] text-muted">
               <Spinner className={current.provider === 'claude' ? 'text-claude' : 'text-gpt'} /> Trabalhando…
@@ -133,6 +134,7 @@ function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): Re
   const [text, setText] = useState('')
   const [showSub, setShowSub] = useState(false)
   const ta = useRef<HTMLTextAreaElement>(null)
+  const att = useAttachments()
 
   useEffect(() => {
     const el = ta.current
@@ -158,10 +160,12 @@ function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): Re
 
   const send = (): void => {
     const t = text.trim()
-    if (!t) return
+    if (!t && !att.items.length) return
     // com a resposta em andamento a mensagem entra na próxima pausa (não precisa esperar nem Parar)
+    const images = att.items.map((a) => a.dataUrl)
     setText('')
-    void window.api.send(meta.id, t)
+    att.clear()
+    void window.api.send(meta.id, t, images.length ? images : undefined)
   }
 
   const gptInfo = codexModels.find((m) => m.id === meta.model)
@@ -170,12 +174,14 @@ function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): Re
   return (
     <div className="border-t border-line bg-bg px-6 pb-4 pt-3">
       <div className="mx-auto max-w-3xl">
-        <div className="rounded-2xl border border-line bg-panel focus-within:border-faint">
+        <div className="rounded-2xl border border-line bg-panel focus-within:border-faint" onDragOver={att.onDragOver} onDrop={att.onDrop}>
+          <AttachmentStrip items={att.items} remove={att.remove} />
           <textarea
             ref={ta}
             rows={1}
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onPaste={att.onPaste}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
@@ -185,11 +191,12 @@ function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): Re
             placeholder={
               busy
                 ? 'Mais instruções? Entram na próxima pausa, sem parar o trabalho'
-                : 'Mensagem (Enter envia, Shift+Enter quebra linha)'
+                : 'Mensagem (Enter envia, Shift+Enter quebra linha, Ctrl+V cola print)'
             }
             className="block max-h-64 w-full resize-none bg-transparent px-4 pb-1 pt-3 text-[14px] outline-none placeholder:text-faint"
           />
           <div className="flex flex-wrap items-center gap-2 px-3 pb-2 pt-1">
+            {att.pickButton}
             {meta.provider === 'claude' ? (
               <>
                 <ClaudeModelMenu
@@ -271,7 +278,7 @@ function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): Re
                 ■ Parar
               </Button>
             )}
-            <Button variant="primary" onClick={send} disabled={!text.trim()}>
+            <Button variant="primary" onClick={send} disabled={!text.trim() && !att.items.length}>
               Enviar
             </Button>
           </div>
