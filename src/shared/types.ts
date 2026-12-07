@@ -21,7 +21,7 @@ export type ToolStatus = 'running' | 'done' | 'error' | 'denied'
  */
 export interface BgTask {
   id: string
-  /** local_workflow, local_agent, local_bash… */
+  /** local_workflow, local_agent, local_bash… ou gpt_agent (subagente GPT em segundo plano) */
   type?: string | null
   status: 'running' | 'completed' | 'failed' | 'stopped'
   description?: string | null
@@ -58,6 +58,9 @@ export type Item =
       diff?: string | null
       /** O que a ferramenta deixou rodando em segundo plano. */
       task?: BgTask | null
+      /** Quando começou e terminou (ms), para o tempo decorrido. */
+      startedAt?: number | null
+      endedAt?: number | null
     }
   | { kind: 'notice'; id: string; level: 'info' | 'warn' | 'error'; text: string; parentId?: string | null; fix?: RuntimeKind }
   | {
@@ -266,6 +269,8 @@ export interface AppSettings {
   unrealWritableRoots: boolean
   /** Outras pastas fora do projeto em que os agentes GPT podem gravar. */
   extraWritableRoots: string[]
+  /** Subagentes GPT de edição rodam sem sandbox (acesso total ao PC): mais rápido e compila a Unreal. */
+  gptEditFullAccess: boolean
 }
 
 export type RuntimeKind = 'claude' | 'codex'
@@ -301,6 +306,8 @@ export interface StatusInfo {
   claudeLoggedIn: boolean
   claudeAuthMethod: string | null
   dataDir: string
+  /** Versão do Orquestra (package.json). */
+  appVersion: string
 }
 
 // ---------------------------------------------------------------- API exposta no preload

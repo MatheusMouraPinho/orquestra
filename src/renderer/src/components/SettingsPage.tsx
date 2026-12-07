@@ -119,8 +119,20 @@ export default function SettingsPage(): React.JSX.Element {
               />
             </div>
             <SettingRow
-              title="Compilar projetos da Unreal"
-              description="Deixa os agentes GPT gravarem nas pastas de cache e log da Unreal (UnrealBuildTool, UBA, DDC). Sem isso o build pelo dotnet.exe falha e o Windows abre a janela de erro."
+              title="Subagentes de edição sem sandbox"
+              description={
+                <>
+                  Os subagentes GPT que editam rodam com acesso total ao PC. Cada comando fica ~0,4 s mais rápido e o build da Unreal
+                  funciona (dentro do sandbox o UnrealBuildTool não consegue compilar). Em troca, o agente pode alterar qualquer arquivo,
+                  não só os do projeto.
+                </>
+              }
+            >
+              <Toggle checked={draft.gptEditFullAccess} color="gpt" onChange={(v) => set('gptEditFullAccess', v)} />
+            </SettingRow>
+            <SettingRow
+              title="Pastas da Unreal no sandbox"
+              description="Com sandbox, deixa os agentes GPT gravarem nas pastas de cache e log da Unreal (UnrealBuildTool, UBA, DDC), para o dotnet.exe não travar com janela de erro. Só vale em pastas com projeto da Unreal e só a engine do projeto (cada pasta liberada deixa os comandos mais lentos)."
             >
               <Toggle checked={draft.unrealWritableRoots} color="gpt" onChange={(v) => set('unrealWritableRoots', v)} />
             </SettingRow>
@@ -206,6 +218,11 @@ export default function SettingsPage(): React.JSX.Element {
             {status && (
               <SettingRow title="Dados do app" description="Conversas, logins das contas Codex, cache e o que o app baixar.">
                 <span className="font-mono text-[12px] text-muted">{status.dataDir}</span>
+              </SettingRow>
+            )}
+            {status && (
+              <SettingRow title="Versão do Orquestra">
+                <span className="font-mono text-[12px] text-muted">{status.appVersion}</span>
               </SettingRow>
             )}
           </Section>

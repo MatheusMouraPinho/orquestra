@@ -135,11 +135,22 @@ function TaskPanel({ task }: { task: BgTask }): React.JSX.Element {
   )
 }
 
-function StatusIcon({ status }: { status: ToolItem['status'] }): React.JSX.Element {
+function StatusIcon({ status, dim }: { status: ToolItem['status']; dim?: boolean }): React.JSX.Element {
   if (status === 'running') return <Spinner className="text-muted" />
-  if (status === 'done') return <span className="text-gpt">✓</span>
+  if (status === 'done') return <span className={dim ? 'text-gpt/60' : 'text-gpt'}>✓</span>
   if (status === 'denied') return <span className="text-warn">⊘</span>
   return <span className="text-danger">✗</span>
+}
+
+/** Tempo da ferramenta/subagente: o da tarefa em segundo plano, se houver; senão início → fim. */
+function elapsedOf(t: ToolItem, running: boolean, now: number): number | null {
+  if (t.task) {
+    const end = t.task.endedAt ?? (t.task.status === 'running' ? now : null)
+    return end != null ? end - t.task.startedAt : t.task.durationMs ?? null
+  }
+  if (!t.startedAt) return null
+  const end = t.endedAt ?? (running ? now : null)
+  return end != null ? end - t.startedAt : null
 }
 
 function SubagentBadge({ t }: { t: ToolItem }): React.JSX.Element | null {
@@ -157,25 +168,64 @@ function SubagentBadge({ t }: { t: ToolItem }): React.JSX.Element | null {
 
 const ToolCard = memo(function ToolCard({ t, kids }: { t: ToolItem; kids: Item[] }): React.JSX.Element {
   const isWorkflow = t.name === 'Workflow'
-  const isAgent = !!t.subagent || kids.length > 0 || isWorkflow
+  // o subagente GPT vira card desde o início (antes de saber o modelo/conta)
+  const isAgent = !!t.subagent || kids.length > 0 || isWorkflow || /^mcp__gpt__gpt_agent/.test(t.name)
   const status = cardStatus(t)
-  const [open, setOpen] = useState<boolean | null>(null)
-  const expanded = open ?? ((isAgent || !!t.task) && status === 'running')
+  // tudo começa minimizado: o card abre só quando o usuário clica
+  const [open, setOpen] = useState(false)
+  const expanded = open
+  const now = useNow(status === 'running' && (isAgent || !!t.task))
+  const elapsed = elapsedOf(t, status === 'running', now)
   const diff = t.diff || inputDiff(t)
   const isCmd = t.name === 'Bash' || t.name === 'PowerShell' || t.name === 'Comando'
   const showInput = !diff && !isCmd && t.input !== undefined && !isAgent
   const script = isWorkflow ? (t.input as any)?.script : undefined
+  const bgRunning = t.task?.status === 'running'
+
+  // Ferramenta comum (comando, leitura, edição): uma linha discreta, sem moldura
+  if (!isAgent) {
+    return (
+      <div className="my-px">
+        <button
+          className="group flex w-full items-center gap-2 rounded px-1.5 py-0.5 text-left text-[12px] text-faint hover:bg-panel hover:text-muted"
+          onClick={() => setOpen(!expanded)}
+        >
+          <span className="flex w-3 shrink-0 justify-center text-[11px]">
+            <StatusIcon status={status} dim />
+          </span>
+          <span className="shrink-0">{toolLabel(t.name)}</span>
+          <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">{t.title}</span>
+          {bgRunning && <span className="shrink-0 text-[11px] text-claude/80">segundo plano</span>}
+          {elapsed != null && (bgRunning || elapsed >= 1000) && <span className="shrink-0 text-[11px] tabular-nums">{fmtElapsed(elapsed)}</span>}
+          <span className="shrink-0 opacity-0 group-hover:opacity-100">{expanded ? '▾' : '▸'}</span>
+        </button>
+        {expanded && (
+          <div className="mb-2 ml-5 mt-1 space-y-2">
+            {t.task && <TaskPanel task={t.task} />}
+            {isCmd && <pre className="overflow-x-auto rounded bg-[#161615] p-2 font-mono text-[12px] text-fg">$ {t.title}</pre>}
+            {diff && <DiffView diff={diff} />}
+            {showInput && (
+              <pre className="max-h-60 overflow-auto rounded bg-[#161615] p-2 font-mono text-[12px] text-muted">{JSON.stringify(t.input, null, 2)}</pre>
+            )}
+            {t.output && !t.task && (
+              <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded bg-[#161615] p-2 font-mono text-[12px] text-muted">{t.output}</pre>
+            )}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
-    <div className={`my-1.5 rounded-lg border ${isAgent ? (t.subagent?.provider === 'codex' ? 'border-gpt/40' : 'border-claude/40') : 'border-line'} bg-panel`}>
+    <div className={`my-1.5 rounded-lg border ${t.subagent?.provider === 'codex' ? 'border-gpt/40' : 'border-claude/40'} bg-panel`}>
       <button className="flex w-full items-center gap-2 px-3 py-1.5 text-left" onClick={() => setOpen(!expanded)}>
         <StatusIcon status={status} />
         <span className="shrink-0 text-[12.5px] font-medium">{toolLabel(t.name)}</span>
         <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-muted">{t.title}</span>
         <SubagentBadge t={t} />
-        {t.task?.status === 'running' && <Badge color="claude">segundo plano</Badge>}
-        {t.task && t.task.status !== 'running' && !expanded && <span className="text-[11px] text-faint">{taskStats(t.task, 0, false)}</span>}
-        {isAgent && kids.length > 0 && <span className="text-[11px] text-faint">{kids.filter((c) => c.kind === 'tool').length} ações</span>}
+        {bgRunning && <Badge color="claude">segundo plano</Badge>}
+        {kids.length > 0 && <span className="text-[11px] text-faint">{kids.filter((c) => c.kind === 'tool').length} ações</span>}
+        {elapsed != null && <span className="text-[11px] tabular-nums text-faint">{fmtElapsed(elapsed)}</span>}
         <span className="text-faint">{expanded ? '▾' : '▸'}</span>
       </button>
       {expanded && (

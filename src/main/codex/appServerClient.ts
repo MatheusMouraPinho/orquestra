@@ -61,7 +61,9 @@ export class AppServerClient extends EventEmitter {
   start(): Promise<void> {
     if (this.ready) return this.ready
     this.ready = new Promise<void>((resolve, reject) => {
-      const env = { ...process.env, CODEX_HOME: this.codexHome }
+      // RUST_LOG: o Codex não manda notificação quando refaz um pedido ao modelo (ex.: "modelo sem
+      // capacidade", espera ~5 min); só escreve um WARN no log. Com isso o aviso sai no stderr e o app vê.
+      const env = { ...process.env, CODEX_HOME: this.codexHome, RUST_LOG: process.env.RUST_LOG || 'error,codex_core::responses_retry=warn' }
       const proc = spawn(this.codexPath, [...this.extraArgs, 'app-server', '--listen', 'stdio://'], {
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -84,7 +86,7 @@ export class AppServerClient extends EventEmitter {
       })
 
       this.request('initialize', {
-        clientInfo: { name: 'orquestra', title: 'Orquestra', version: '0.1.1' },
+        clientInfo: { name: 'orquestra', title: 'Orquestra', version: '0.1.2' },
         capabilities: { experimentalApi: false, requestAttestation: false }
       })
         .then((res: any) => {

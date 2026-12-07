@@ -1,6 +1,10 @@
 import type { CodexSandbox, Item } from '../../shared/types'
 import { emit } from '../bus'
-import { ensureHost, type ThreadListener } from './accounts'
+import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { accountHome, ensureHost, type ThreadListener } from './accounts'
+import type { ThreadForkResponse } from './protocol/v2/ThreadForkResponse'
+import { writableRootsConfig } from './writableRoots'
 import type { ThreadStartResponse } from './protocol/v2/ThreadStartResponse'
 import type { ThreadResumeResponse } from './protocol/v2/ThreadResumeResponse'
 import type { TurnStartResponse } from './protocol/v2/TurnStartResponse'
@@ -22,14 +26,30 @@ export interface RunOptions {
   developerInstructions?: string | null
   signal?: AbortSignal
   onServerRequest?: (method: string, params: any) => Promise<unknown>
+  /** Preenchido enquanto o turno roda: manda mais uma mensagem para dentro dele (turn/steer). */
+  steer?: { current: ((text: string) => Promise<void>) | null }
+  /**
+   * Modelo sem capacidade na OpenAI: em vez de o Codex esperar ~5 min para tentar de novo, interrompe
+   * o turno e devolve capacity=true (quem chamou continua com outro modelo).
+   */
+  abortOnCapacity?: boolean
+  /**
+   * Continua um thread de OUTRA conta (ex.: ela bateu o limite no meio da tarefa): copia o arquivo da
+   * sessão para esta conta e faz um fork dele, com todo o histórico. Ignorado se threadId vier junto.
+   */
+  forkFrom?: { threadId: string; path: string } | null
 }
 
 export interface RunResult {
   threadId: string
+  /** Arquivo da sessão (rollout) do thread, para continuar em outra conta. */
+  threadPath: string | null
   status: 'completed' | 'failed' | 'interrupted'
   finalText: string
   errorMessage: string | null
   usageLimit: boolean
+  /** Interrompido porque o modelo estava sem capacidade (só com abortOnCapacity). */
+  capacity: boolean
   changedFiles: string[]
   inputTokens: number | null
   outputTokens: number | null
@@ -60,24 +80,48 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
 
   // ---- thread
   let threadId = o.threadId ?? null
+  // pastas extras com escrita (Unreal do projeto, as escolhidas nas Configurações): por thread
+  const roots = o.sandbox === 'workspace-write' ? writableRootsConfig(o.cwd) : null
   const common = {
+    ...(roots ? { config: roots } : {}),
     cwd: o.cwd,
     model: o.model ?? null,
     sandbox: o.sandbox,
     approvalPolicy: o.approvalPolicy,
     developerInstructions: o.developerInstructions ?? null
   }
+  let threadPath: string | null = null
   if (threadId) {
     try {
       const r = await c.request<ThreadResumeResponse>('thread/resume', { threadId, ...common, excludeTurns: true })
       threadId = r.thread.id
+      threadPath = r.thread.path
     } catch {
       threadId = null
+    }
+  }
+  if (!threadId && o.forkFrom && existsSync(o.forkFrom.path)) {
+    // o app-server só acha o thread dentro das sessões da própria conta (por caminho exige a API
+    // experimental): copia o arquivo para cá, faz o fork e apaga a cópia (o fork tem o histórico todo)
+    // mesmo lugar relativo (sessions\AAAA\MM\DD\rollout-….jsonl), que é onde o Codex procura
+    const rel = o.forkFrom.path.split(/[\\/]sessions[\\/]/).pop() ?? basename(o.forkFrom.path)
+    const copy = join(accountHome(o.accountId), 'sessions', rel)
+    try {
+      mkdirSync(dirname(copy), { recursive: true })
+      copyFileSync(o.forkFrom.path, copy)
+      const r = await c.request<ThreadForkResponse>('thread/fork', { threadId: o.forkFrom.threadId, ...common, excludeTurns: true, threadSource: null })
+      threadId = r.thread.id
+      threadPath = r.thread.path
+    } catch {
+      threadId = null
+    } finally {
+      rmSync(copy, { force: true })
     }
   }
   if (!threadId) {
     const r = await c.request<ThreadStartResponse>('thread/start', { ...common, threadSource: null })
     threadId = r.thread.id
+    threadPath = r.thread.path
   }
   const tid = threadId
 
@@ -92,6 +136,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
   let context: RunResult['context'] = null
   let lastError: string | null = null
   let usageLimit = false
+  let capacity = false
   let turnId: string | null = null
 
   const iid = (item: { id: string }): string => pfx + item.id
@@ -111,7 +156,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
         add({ kind: 'thinking', id, text: (it.summary ?? []).join('\n'), parentId })
         break
       case 'commandExecution':
-        add({ kind: 'tool', id, name: 'Comando', title: it.command, input: { command: it.command, cwd: it.cwd }, status: 'running', parentId, output: '' })
+        add({ kind: 'tool', id, name: 'Comando', title: it.command, input: { command: it.command, cwd: it.cwd }, status: 'running', parentId, output: '', startedAt: Date.now() })
         break
       case 'fileChange':
         add({
@@ -121,14 +166,15 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
           title: it.changes.map((ch) => ch.path).join(', '),
           status: 'running',
           parentId,
+          startedAt: Date.now(),
           diff: it.changes.map((ch) => ch.diff).join('\n')
         })
         break
       case 'mcpToolCall':
-        add({ kind: 'tool', id, name: `${it.server}.${it.tool}`, title: `${it.server}.${it.tool}`, input: it.arguments, status: 'running', parentId })
+        add({ kind: 'tool', id, name: `${it.server}.${it.tool}`, title: `${it.server}.${it.tool}`, input: it.arguments, status: 'running', parentId, startedAt: Date.now() })
         break
       case 'webSearch':
-        add({ kind: 'tool', id, name: 'Busca web', title: (it as any).query ?? '', status: 'running', parentId })
+        add({ kind: 'tool', id, name: 'Busca web', title: (it as any).query ?? '', status: 'running', parentId, startedAt: Date.now() })
         break
       case 'contextCompaction':
         add({ kind: 'notice', id, level: 'info', text: 'Contexto compactado.', parentId })
@@ -154,7 +200,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
       }
       case 'commandExecution': {
         const status = it.status === 'completed' && (it.exitCode ?? 0) === 0 ? 'done' : it.status === 'declined' ? 'denied' : 'error'
-        emit(o.conversationId, { type: 'item-update', id, patch: { status, output: cap(it.aggregatedOutput ?? '') } })
+        emit(o.conversationId, { type: 'item-update', id, patch: { status, output: cap(it.aggregatedOutput ?? ''), endedAt: Date.now() } })
         break
       }
       case 'fileChange': {
@@ -163,7 +209,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
         emit(o.conversationId, {
           type: 'item-update',
           id,
-          patch: { status, diff: it.changes.map((ch) => ch.diff).join('\n') }
+          patch: { status, endedAt: Date.now(), diff: it.changes.map((ch) => ch.diff).join('\n') }
         })
         break
       }
@@ -171,11 +217,11 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
         emit(o.conversationId, {
           type: 'item-update',
           id,
-          patch: { status: it.error ? 'error' : 'done', output: cap(it.error?.message ?? mcpResultText(it.result)) }
+          patch: { status: it.error ? 'error' : 'done', output: cap(it.error?.message ?? mcpResultText(it.result)), endedAt: Date.now() }
         })
         break
       case 'webSearch':
-        emit(o.conversationId, { type: 'item-update', id, patch: { status: 'done', title: (it as any).query ?? '' } })
+        emit(o.conversationId, { type: 'item-update', id, patch: { status: 'done', title: (it as any).query ?? '', endedAt: Date.now() } })
         break
       default:
         break
@@ -188,6 +234,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
       if (finished) return
       finished = true
       host.threads.delete(tid)
+      if (o.steer) o.steer.current = null
       o.signal?.removeEventListener('abort', onAbort)
       const err = turn?.error ?? null
       if (err) {
@@ -196,16 +243,36 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
       }
       resolve({
         threadId: tid,
+        threadPath,
         status,
         finalText,
         errorMessage: lastError,
         usageLimit,
+        capacity,
         changedFiles: [...changed],
         inputTokens,
         outputTokens,
         context,
         durationMs: Date.now() - started
       })
+    }
+
+    /**
+     * O Codex vai refazer o pedido ao modelo sozinho (ex.: "modelo sem capacidade" = espera ~5 min).
+     * Com abortOnCapacity, interrompe para quem chamou seguir com outro modelo; senão avisa no card,
+     * que sem isso parece travado.
+     */
+    const retrying = (msg: string, delaySec: number | null): void => {
+      const full = /at capacity|overloaded/i.test(msg)
+      if (full && o.abortOnCapacity && turnId) {
+        if (capacity) return
+        capacity = true
+        void c.request('turn/interrupt', { threadId: tid, turnId }).catch(() => undefined)
+        return
+      }
+      const why = full ? `o modelo ${o.model ?? ''} está sem capacidade na OpenAI agora`.replace('  ', ' ') : `falha temporária (${msg.slice(0, 160)})`
+      const when = delaySec ? `em ${delaySec >= 90 ? `${Math.round(delaySec / 60)} min` : `${Math.round(delaySec)} s`}` : 'em instantes'
+      add({ kind: 'notice', id: `${pfx}retry-${Date.now()}`, level: 'warn', parentId: o.parentId, text: `GPT: ${why}. O Codex tenta de novo sozinho ${when}.` })
     }
 
     const listener: ThreadListener = {
@@ -251,7 +318,11 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
             if (!p.willRetry) {
               lastError = p.error?.message ?? 'Erro'
               if (p.error?.codexErrorInfo === 'usageLimitExceeded') usageLimit = true
-            }
+            } else retrying(String(p.error?.message ?? 'falha temporária'), null)
+            break
+          case 'orquestra/retry':
+            // visto no log do Codex (stderr): ele vai refazer o pedido ao modelo daqui a delaySec
+            retrying(String(p.message ?? ''), Number(p.delaySec) || null)
             break
           case 'turn/completed': {
             const t: Turn = p.turn
@@ -282,6 +353,12 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
     })
       .then((r) => {
         turnId = r.turn.id
+        const expectedTurnId = r.turn.id
+        if (o.steer && !finished) {
+          o.steer.current = async (text) => {
+            await c.request('turn/steer', { threadId: tid, input: [{ type: 'text', text, text_elements: [] }], expectedTurnId })
+          }
+        }
         if (o.signal?.aborted) onAbort()
       })
       .catch((e) => {

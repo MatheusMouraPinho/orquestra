@@ -362,7 +362,15 @@ export async function ensureHost(id: string): Promise<Host> {
       if (l?.onServerRequest) return l.onServerRequest(method, params)
       return declineFor(method)
     })
-    client.on('stderr', (line: string) => {
+    client.on('stderr', (raw: string) => {
+      const line = raw.replace(/\x1b\[[0-9;]*m/g, '')
+      // "stream disconnected - retrying sampling request (1/5 in 344.9s)... turn_id=… sampling_error=…"
+      const m = /retrying sampling request \((\d+)\/(\d+) in ([\d.]+)s\).*?turn_id=(\S+).*?sampling_error=(.*)$/.exec(line)
+      if (m) {
+        const p = { turnId: m[4], attempt: Number(m[1]), max: Number(m[2]), delaySec: Number(m[3]), message: m[5].trim() }
+        for (const l of h.threads.values()) l.onNotification('orquestra/retry', p)
+        return
+      }
       if (/error/i.test(line)) console.warn(`[codex ${id}]`, line)
     })
     client.on('exit', () => {

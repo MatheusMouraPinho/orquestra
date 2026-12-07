@@ -19,7 +19,8 @@ import {
   GPT_SERVER,
   gptEnabled,
   isGptAgentTool,
-  subagentSystemPrompt
+  subagentSystemPrompt,
+  type AgentOutcome
 } from './gptSubagents'
 
 const MAX_OUTPUT = 40_000
@@ -127,6 +128,8 @@ export class ClaudeSession {
   private tasks = new Map<string, { itemId: string; task: BgTask }>()
   /** Tarefas vivas agora, como o Claude Code informa (sinal de nível, já sem as "ambientes"). */
   private liveTasks = new Set<string>()
+  /** Subagentes GPT em segundo plano (rodam no app, o Claude Code não sabe deles). */
+  private gptTasks = new Map<string, { itemId: string; task: BgTask; abort: AbortController }>()
   /** Estado da sessão no Claude Code: só fica "idle" quando turno e segundo plano acabaram. */
   private state: 'idle' | 'running' | 'requires_action' | null = null
   /** O turno atual foi aberto pelo Claude Code, não por uma mensagem nossa. */
@@ -140,7 +143,7 @@ export class ClaudeSession {
 
   /** Turno rodando ou trabalho em segundo plano (workflow, subagente) ainda vivo. */
   get working(): boolean {
-    return this.busy || this.liveTasks.size > 0 || this.state === 'running' || this.state === 'requires_action'
+    return this.busy || this.liveTasks.size > 0 || this.gptTasks.size > 0 || this.state === 'running' || this.state === 'requires_action'
   }
 
   private conv(): Conversation {
@@ -170,7 +173,8 @@ export class ClaudeSession {
               models,
               claimToolUse: (prompt) => this.claimGpt(prompt),
               authorizeEdit: (input, signal) => this.authorizeGptEdit(input, signal),
-              stopSignal: () => this.stopCtrl.signal
+              stopSignal: () => this.stopCtrl.signal,
+              background: { start: (t) => this.gptStart(t), finish: (taskId, r) => this.gptFinish(taskId, r) }
             })
           }
         : undefined
@@ -421,6 +425,67 @@ export class ClaudeSession {
     }
   }
 
+  /** Subagente GPT mandado para o segundo plano: o card vira tarefa (com Parar e tempo). */
+  private gptStart(t: { id: string; itemId: string; description: string; abort: AbortController }): void {
+    const task: BgTask = { id: t.id, type: 'gpt_agent', status: 'running', description: t.description, startedAt: Date.now() }
+    this.gptTasks.set(t.id, { itemId: t.itemId, task, abort: t.abort })
+    emit(this.conversationId, { type: 'item-update', id: t.itemId, patch: { task } })
+  }
+
+  /**
+   * Subagente GPT do segundo plano acabou: atualiza o card e manda o resultado ao Claude. Se o Claude
+   * estiver no meio de um turno, a mensagem entra na próxima pausa dele; parado, abre um turno novo.
+   */
+  private gptFinish(taskId: string, r: AgentOutcome): void {
+    const e = this.gptTasks.get(taskId)
+    if (!e) return
+    this.gptTasks.delete(taskId)
+    // a resposta final já aparece dentro do card (mensagens do subagente); o resumo fica para erro
+    const summary = r.status === 'completed' ? null : r.text.slice(0, 4000)
+    this.updateTask(e, { status: r.status, endedAt: Date.now(), summary })
+    emit(this.conversationId, { type: 'item-update', id: e.itemId, patch: { endedAt: Date.now() } })
+    const how = r.status === 'completed' ? 'terminou' : r.status === 'failed' ? 'falhou' : 'foi parado'
+    const name = e.task.description ? `: ${e.task.description}` : ''
+    emit(this.conversationId, {
+      type: 'item-add',
+      item: { kind: 'notice', id: randomUUID(), level: r.status === 'failed' ? 'warn' : 'info', text: `Subagente GPT em segundo plano ${how}${name}` }
+    })
+    const note = [`<task-notification>`, `Subagente GPT em segundo plano ${how} (task_id: ${taskId}${e.task.description ? `, "${e.task.description}"` : ''}).`, '', r.text, `</task-notification>`].join('\n')
+    // Parado pelo usuário: só fica registrado para o Claude (sem abrir uma resposta nova)
+    void this.notifyClaude(note, r.status !== 'stopped').finally(() => this.maybeRestart())
+  }
+
+  /** Mensagem do app para o Claude (não do usuário). query=false só registra, sem abrir turno. */
+  private async notifyClaude(text: string, query: boolean): Promise<void> {
+    // conta como turno pedido por nós já agora (assim um reinício pendente não corta a resposta e a
+    // conversa não pisca como "parada" entre o fim do subagente e a resposta do Claude)
+    const claim = query && !this.busy
+    if (claim) {
+      this.pendingTurns++
+      emit(this.conversationId, { type: 'busy', busy: true })
+    }
+    const release = (): void => {
+      if (claim && this.pendingTurns > 0) {
+        this.pendingTurns = 0
+        emit(this.conversationId, { type: 'busy', busy: false })
+      }
+    }
+    try {
+      await this.ensureQuery()
+    } catch {
+      release()
+      return
+    }
+    if (!this.input) return release()
+    this.input.push({
+      type: 'user',
+      message: { role: 'user', content: text },
+      parent_tool_use_id: null,
+      priority: 'next',
+      ...(query ? {} : { shouldQuery: false })
+    })
+  }
+
   private updateTask(e: { itemId: string; task: BgTask }, patch: Partial<BgTask>): void {
     e.task = { ...e.task, ...patch }
     emit(this.conversationId, { type: 'item-update', id: e.itemId, patch: { task: e.task } })
@@ -444,12 +509,12 @@ export class ClaudeSession {
 
   /** Reabre a sessão para aplicar uma configuração, sem matar turno nem segundo plano em andamento. */
   private restart(): void {
-    if (this.busy || this.liveTasks.size > 0) this.restartPending = true
+    if (this.busy || this.liveTasks.size > 0 || this.gptTasks.size > 0) this.restartPending = true
     else this.dispose()
   }
 
   private maybeRestart(): void {
-    if (this.restartPending && !this.busy && this.liveTasks.size === 0) {
+    if (this.restartPending && !this.busy && this.liveTasks.size === 0 && this.gptTasks.size === 0) {
       this.restartPending = false
       this.dispose()
     }
@@ -483,7 +548,8 @@ export class ClaudeSession {
               title: '',
               status: 'running',
               parentId,
-              subagent: isClaudeSubagentTool(b.name) ? { provider: 'claude' } : null
+              subagent: isClaudeSubagentTool(b.name) ? { provider: 'claude' } : null,
+              startedAt: Date.now()
             }
           })
         }
@@ -516,8 +582,9 @@ export class ClaudeSession {
         emit(id, { type: 'item-add', item: { kind: 'thinking', id: `${m.id}:t${idx}`, text: b.thinking, parentId } })
       } else if (b.type === 'tool_use' || b.type === 'server_tool_use' || b.type === 'mcp_tool_use') {
         this.toolNames.set(b.id, b.name)
-        const existing = this.conv().items.find((i) => i.id === b.id)
-        const status = existing && existing.kind === 'tool' && existing.status !== 'running' ? existing.status : 'running'
+        const found = this.conv().items.find((i) => i.id === b.id)
+        const existing = found && found.kind === 'tool' ? found : null
+        const status = existing && existing.status !== 'running' ? existing.status : 'running'
         emit(id, {
           type: 'item-add',
           item: {
@@ -527,10 +594,13 @@ export class ClaudeSession {
             title: toolTitle(b.name, b.input),
             input: b.input,
             status,
-            output: existing && existing.kind === 'tool' ? existing.output : undefined,
+            output: existing?.output,
             parentId,
+            task: existing?.task,
+            startedAt: existing?.startedAt ?? Date.now(),
+            endedAt: existing?.endedAt,
             subagent:
-              existing && existing.kind === 'tool' && existing.subagent
+              existing?.subagent
                 ? existing.subagent
                 : isClaudeSubagentTool(b.name)
                   ? { provider: 'claude', model: b.input?.model ?? null }
@@ -554,7 +624,7 @@ export class ClaudeSession {
       emit(this.conversationId, {
         type: 'item-update',
         id: b.tool_use_id,
-        patch: { status: denied ? 'denied' : b.is_error ? 'error' : 'done', output: cap(text) }
+        patch: { status: denied ? 'denied' : b.is_error ? 'error' : 'done', output: cap(text), endedAt: Date.now() }
       })
     }
   }
@@ -661,21 +731,35 @@ export class ClaudeSession {
 
   // ------------------------------------------------------------------ API
 
+  /**
+   * Manda uma mensagem. Com o Claude trabalhando ela não espera o fim: entra na próxima pausa do turno
+   * (entre uma ferramenta e outra), como no Claude Code; se o turno acabar antes, vira o próximo turno.
+   */
   async send(text: string): Promise<void> {
-    if (this.busy) throw new Error('Aguarde a resposta atual terminar (ou clique em Parar).')
     const id = this.conversationId
     const first = !this.conv().items.some((i) => i.kind === 'user')
+    const during = this.busy
     if (this.stopCtrl.signal.aborted) this.stopCtrl = new AbortController()
     await this.ensureQuery()
     emit(id, { type: 'item-add', item: { kind: 'user', id: randomUUID(), text, ts: Date.now() } })
     if (first) emit(id, { type: 'meta', patch: { title: text.slice(0, 60) } })
-    this.pendingTurns++
-    emit(id, { type: 'busy', busy: true })
-    this.input!.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null })
+    if (!during) {
+      this.pendingTurns++
+      emit(id, { type: 'busy', busy: true })
+    }
+    this.input!.push({
+      type: 'user',
+      message: { role: 'user', content: text },
+      parent_tool_use_id: null,
+      origin: { kind: 'human' },
+      ...(during ? { priority: 'next' as const } : {})
+    })
   }
 
   async stopTask(taskId: string): Promise<void> {
-    await this.q?.stopTask(taskId)
+    const g = this.gptTasks.get(taskId)
+    if (g) g.abort.abort()
+    else await this.q?.stopTask(taskId)
   }
 
   async stop(): Promise<void> {
@@ -712,6 +796,8 @@ export class ClaudeSession {
   }
 
   dispose(): void {
+    // conversa apagada / app fechando (o reinício de configuração espera o segundo plano acabar)
+    for (const g of this.gptTasks.values()) g.abort.abort()
     const q = this.q
     this.q = null
     this.input?.close()

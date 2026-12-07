@@ -32,6 +32,7 @@ function ContextSize({ meta }: { meta: ConversationMeta }): React.JSX.Element | 
 function bgLabel(t: BgTask): string {
   if (t.type === 'local_workflow') return `Workflow${t.workflow ? ` ${t.workflow}` : ''}`
   if (t.type === 'local_agent') return 'Subagente'
+  if (t.type === 'gpt_agent') return 'Subagente GPT'
   return 'Tarefa'
 }
 
@@ -158,7 +159,7 @@ function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): Re
   const send = (): void => {
     const t = text.trim()
     if (!t) return
-    if (busy) return
+    // com a resposta em andamento a mensagem entra na próxima pausa (não precisa esperar nem Parar)
     setText('')
     void window.api.send(meta.id, t)
   }
@@ -181,7 +182,11 @@ function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): Re
                 send()
               }
             }}
-            placeholder={busy ? 'Aguarde a resposta (ou clique em Parar)…' : 'Mensagem (Enter envia, Shift+Enter quebra linha)'}
+            placeholder={
+              busy
+                ? 'Mais instruções? Entram na próxima pausa, sem parar o trabalho'
+                : 'Mensagem (Enter envia, Shift+Enter quebra linha)'
+            }
             className="block max-h-64 w-full resize-none bg-transparent px-4 pb-1 pt-3 text-[14px] outline-none placeholder:text-faint"
           />
           <div className="flex flex-wrap items-center gap-2 px-3 pb-2 pt-1">
@@ -266,7 +271,7 @@ function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): Re
                 ■ Parar
               </Button>
             )}
-            <Button variant="primary" onClick={send} disabled={!text.trim() || busy}>
+            <Button variant="primary" onClick={send} disabled={!text.trim()}>
               Enviar
             </Button>
           </div>

@@ -1,12 +1,14 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import type { CodexModelInfo, CodexSandbox, SubagentConfig } from '../../shared/types'
 import { subagentMode } from '../../shared/subagents'
 import { emit } from '../bus'
 import { getSettings } from '../settings'
-import { accountLabel, listAccounts, markUsageLimited } from '../codex/accounts'
-import { noAccountMessage, pickAccount } from '../codex/accountPool'
+import { accountHome, accountLabel, listAccounts, markUsageLimited } from '../codex/accounts'
+import { agentFinished, agentStarted, noAccountMessage, pickAccount, pickAgentAccount } from '../codex/accountPool'
 import { runCodexTurn } from '../codex/codexRunner'
 import { isUsageLimitError } from '../codex/codexSession'
 
@@ -19,6 +21,30 @@ export const GPT_ACCOUNTS_TOOL = `mcp__${GPT_SERVER}__gpt_accounts`
 
 export function isGptAgentTool(name: string): boolean {
   return name === GPT_AGENT_TOOL || name === GPT_AGENT_EDIT_TOOL
+}
+
+/** Em que conta está cada thread de subagente e o arquivo da sessão dele (vale para todas as conversas). */
+const threadAccount = new Map<string, string>()
+const threadPath = new Map<string, string>()
+
+/** thread_id de antes de o app reabrir: procura o arquivo da sessão nas pastas das contas. */
+function locateThread(threadId: string): void {
+  if (!/^[0-9a-f-]{20,}$/i.test(threadId)) return
+  for (const a of listAccounts()) {
+    const dir = join(accountHome(a.id), 'sessions')
+    let files: string[] = []
+    try {
+      files = readdirSync(dir, { recursive: true }) as string[]
+    } catch {
+      continue
+    }
+    const hit = files.find((f) => f.endsWith(`${threadId}.jsonl`))
+    if (hit) {
+      threadAccount.set(threadId, a.id)
+      threadPath.set(threadId, join(dir, hit))
+      return
+    }
+  }
 }
 
 /** Quanto da resposta final do GPT volta para o Claude (o card mostra tudo). */
@@ -52,6 +78,8 @@ export function subagentSystemPrompt(cfg: SubagentConfig | undefined, models: Co
     'Você decide qual modelo usar em cada tarefa, com base nas descrições acima e na natureza da tarefa.',
     'Os subagentes GPT trabalham na mesma pasta do projeto, mas NÃO veem esta conversa: escreva prompts completos e autocontidos (objetivo, arquivos/caminhos relevantes, restrições e critério de pronto).',
     `Para tarefas independentes de leitura/análise, chame vários ${GPT_AGENT_TOOL} na mesma resposta (rodam em paralelo). Use ${GPT_AGENT_EDIT_TOOL} só quando o subagente precisar alterar arquivos.`,
+    'Segundo plano: com run_in_background: true a ferramenta volta na hora e o subagente segue trabalhando; quando ele terminar, o resultado chega numa mensagem <task-notification> (no meio do que você estiver fazendo ou abrindo uma resposta nova). Use isso em tarefas longas (implementar, compilar, gerar arte, revisões grandes) para continuar o seu trabalho ou disparar outros subagentes em vez de ficar parado esperando um só. Não consulte o status nem espere ativamente: se não houver mais nada a fazer agora, encerre a resposta dizendo o que está em andamento. Sem run_in_background a chamada bloqueia até o subagente terminar (bom para análises curtas cujo resultado você precisa já).',
+    'Dois subagentes que editam ao mesmo tempo não devem mexer nos mesmos arquivos.',
     'Para continuar o trabalho de um subagente, passe o thread_id que ele devolveu. Revise o resultado dos subagentes antes de apresentá-lo ao usuário.'
   ]
   if (!cfg.gptEffort) {
@@ -74,11 +102,24 @@ export interface GptServerContext {
   stopSignal: () => AbortSignal | undefined
   /** Confere (e se preciso pergunta) se o subagente pode editar arquivos no modo de permissão atual. */
   authorizeEdit: (input: Record<string, unknown>, signal?: AbortSignal) => Promise<boolean>
+  /** Subagente em segundo plano: a sessão mostra o card como tarefa e avisa o Claude quando acabar. */
+  background: {
+    start: (t: { id: string; itemId: string; description: string; abort: AbortController }) => void
+    finish: (id: string, r: AgentOutcome) => void
+  }
+}
+
+/** Como terminou um subagente (vira o tool_result ou a notificação do segundo plano). */
+export interface AgentOutcome {
+  status: 'completed' | 'failed' | 'stopped'
+  /** Texto para o Claude. */
+  text: string
+  /** Resposta final do GPT (para o card). */
+  finalText: string
 }
 
 export function createGptServer(ctx: GptServerContext) {
   const models = ctx.config.gptModels as [string, ...string[]]
-  const threadAccount = new Map<string, string>()
   const ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
   // No "Auto" o piso é Alto: o Claude escolhe de high pra cima
   const FLOOR = ORDER.indexOf('high')
@@ -91,6 +132,10 @@ export function createGptServer(ctx: GptServerContext) {
     model: z.enum(models).describe('Modelo GPT a usar (escolha o mais adequado à tarefa).'),
     description: z.string().optional().describe('Rótulo curto da tarefa (3 a 6 palavras), para a interface.'),
     thread_id: z.string().optional().describe('thread_id devolvido antes, para continuar com o mesmo subagente.'),
+    run_in_background: z
+      .boolean()
+      .optional()
+      .describe('true = volta na hora e o subagente segue em segundo plano; o resultado chega depois numa <task-notification>. Use em tarefas longas.'),
     // Raciocínio "Auto": quem escolhe o nível é o Claude, a cada chamada
     ...(ctx.config.gptEffort || !efforts.length
       ? {}
@@ -111,64 +156,88 @@ export function createGptServer(ctx: GptServerContext) {
     return above[0] ?? null
   }
 
-  async function runAgent(
-    args: { prompt: string; model: string; description?: string; thread_id?: string; effort?: string },
-    extra: unknown,
-    sandbox: CodexSandbox,
-    toolName: string
-  ) {
-    const conversationId = ctx.conversationId
-    const signals = [ctx.stopSignal(), (extra as any)?.signal].filter(Boolean) as AbortSignal[]
-    const signal = signals.length ? AbortSignal.any(signals) : undefined
-    let parentId = ctx.claimToolUse(args.prompt)
-    if (sandbox === 'workspace-write' && !(await ctx.authorizeEdit(args, signal))) {
-      return { content: [{ type: 'text' as const, text: 'O usuário negou esta ação: o subagente GPT não pode editar arquivos agora.' }], isError: true }
-    }
-    if (!parentId) {
-      parentId = `gpt-${randomUUID()}`
-      emit(conversationId, {
-        type: 'item-add',
-        item: { kind: 'tool', id: parentId, name: toolName, title: args.description ?? args.prompt.slice(0, 80), status: 'running', input: args }
-      })
-    }
+  type AgentArgs = { prompt: string; model: string; description?: string; thread_id?: string; effort?: string; run_in_background?: boolean }
 
+  /** Roda o subagente (espalhando entre as contas e trocando de conta/modelo sem perder o que já fez). */
+  async function work(args: AgentArgs, parentId: string, sandbox: CodexSandbox, signal: AbortSignal | undefined): Promise<AgentOutcome> {
+    const conversationId = ctx.conversationId
     const tried = new Set<string>()
     let threadId = args.thread_id ?? null
+    // modelo sem capacidade na OpenAI: segue no outro modelo liberado (o Codex esperaria ~5 min)
+    let model = args.model
+    const usedModels = new Set([model])
+    let text = args.prompt
+    const pinned = ctx.config.gptAccountId
     for (;;) {
-      const preferred = ctx.config.gptAccountId ?? (threadId ? threadAccount.get(threadId) : null) ?? null
-      const accountId = pickAccount(preferred, tried)
-      if (!accountId) return { content: [{ type: 'text' as const, text: noAccountMessage(preferred) }], isError: true }
+      if (threadId && !threadAccount.has(threadId)) locateThread(threadId)
+      const owner = threadId ? (threadAccount.get(threadId) ?? null) : null
+      // conta fixa: ela (e a ordem da tela Contas se ela cair); automático: espalha entre as contas
+      const accountId = pinned ? pickAccount(pinned, tried) : pickAgentAccount(owner, tried)
+      if (!accountId) return { status: 'failed', text: noAccountMessage(pinned), finalText: '' }
       tried.add(accountId)
-      if (threadId && threadAccount.get(threadId) !== accountId) threadId = null
-      const effort = effortFor(args.model, ctx.config.gptEffort, args.effort)
+      // thread de outra conta (limite, ou a dele está cheia): leva o histórico junto em vez de recomeçar
+      let forkFrom: { threadId: string; path: string } | null = null
+      if (threadId && owner !== accountId) {
+        const path = threadPath.get(threadId)
+        forkFrom = path ? { threadId, path } : null
+        threadId = null
+      }
+      const effort = effortFor(model, ctx.config.gptEffort, args.effort)
       emit(conversationId, {
         type: 'item-update',
         id: parentId,
-        patch: { subagent: { provider: 'codex', model: args.model, accountId, accountLabel: accountLabel(accountId), effort } }
+        patch: { subagent: { provider: 'codex', model, accountId, accountLabel: accountLabel(accountId), effort } }
       })
+      agentStarted(accountId)
       try {
         const r = await runCodexTurn({
           accountId,
           conversationId,
           parentId,
           threadId,
+          forkFrom,
           cwd: ctx.cwd(),
-          model: args.model,
+          model,
           effort,
           sandbox,
           approvalPolicy: 'never',
-          text: args.prompt,
+          text,
           developerInstructions: SUBAGENT_INSTRUCTIONS,
-          signal
+          signal,
+          abortOnCapacity: models.some((m) => !usedModels.has(m))
         })
         threadAccount.set(r.threadId, accountId)
+        if (r.threadPath) threadPath.set(r.threadId, r.threadPath)
+        if (r.capacity && !signal?.aborted) {
+          const next = models.find((m) => !usedModels.has(m))!
+          emit(conversationId, {
+            type: 'item-add',
+            item: { kind: 'notice', id: randomUUID(), level: 'warn', parentId, text: `${model} está sem capacidade na OpenAI agora — continuando com ${next}.` }
+          })
+          usedModels.add(next)
+          model = next
+          // mesmo thread e mesma conta: o novo modelo continua de onde o outro parou
+          threadId = r.threadId
+          tried.delete(accountId)
+          text = 'O modelo anterior ficou sem capacidade no meio da tarefa. Continue a mesma tarefa de onde parou.'
+          continue
+        }
         if (r.usageLimit) {
           await markUsageLimited(accountId)
           if (getSettings().autoFallback && !signal?.aborted) {
             emit(conversationId, {
               type: 'item-add',
-              item: { kind: 'notice', id: randomUUID(), level: 'warn', parentId, text: `Conta "${accountLabel(accountId)}" no limite — tentando outra conta.` }
+              item: {
+                kind: 'notice',
+                id: randomUUID(),
+                level: 'warn',
+                parentId,
+                text: `Conta "${accountLabel(accountId)}" bateu o limite — continuando em outra conta com o que já foi feito.`
+              }
             })
+            // a próxima volta faz o fork deste thread na outra conta (histórico junto)
+            threadId = r.threadId
+            text = 'A conta anterior bateu o limite de uso no meio da tarefa. Continue a mesma tarefa de onde parou.'
             continue
           }
         }
@@ -178,18 +247,68 @@ export function createGptServer(ctx: GptServerContext) {
           full.length > GPT_REPLY_MAX
             ? full.slice(0, GPT_REPLY_MAX) + `\n… (cortado: mais ${full.length - GPT_REPLY_MAX} caracteres; peça o resto ao subagente com este thread_id)`
             : full
-        const lines = [`Subagente GPT (${args.model}, conta "${accountLabel(accountId)}") — status: ${r.status}`, '', reply, '']
+        const lines = [`Subagente GPT (${model}, conta "${accountLabel(accountId)}") — status: ${r.status}`, '', reply, '']
         if (r.errorMessage) lines.push(`Erro: ${r.errorMessage}`)
         if (r.changedFiles.length) lines.push(`Arquivos alterados: ${r.changedFiles.join(', ')}`)
         lines.push(`thread_id: ${r.threadId}`)
-        return { content: [{ type: 'text' as const, text: lines.join('\n') }], isError: r.status === 'failed' }
+        const status = r.status === 'completed' ? 'completed' : r.status === 'interrupted' ? 'stopped' : 'failed'
+        return { status, text: lines.join('\n'), finalText: r.finalText }
       } catch (e) {
         if (isUsageLimitError(e) && getSettings().autoFallback) {
           await markUsageLimited(accountId)
+          if (forkFrom) threadId = forkFrom.threadId
           continue
         }
-        return { content: [{ type: 'text' as const, text: `Falha no subagente GPT: ${(e as Error).message}` }], isError: true }
+        return { status: signal?.aborted ? 'stopped' : 'failed', text: `Falha no subagente GPT: ${(e as Error).message}`, finalText: '' }
+      } finally {
+        agentFinished(accountId)
       }
+    }
+  }
+
+  async function runAgent(args: AgentArgs, extra: unknown, edits: boolean, toolName: string) {
+    const conversationId = ctx.conversationId
+    const bg = !!args.run_in_background
+    // Acesso total (opção nas Configurações): sem o sandbox do Windows, cada comando sai bem mais rápido
+    // e o UnrealBuildTool compila; o padrão é só a pasta do projeto.
+    const sandbox: CodexSandbox = !edits ? 'read-only' : getSettings().gptEditFullAccess ? 'danger-full-access' : 'workspace-write'
+    // Em segundo plano o pedido MCP acaba logo; quem para o subagente é o Parar (da conversa ou do card).
+    const own = new AbortController()
+    const signals = [ctx.stopSignal(), bg ? own.signal : (extra as any)?.signal].filter(Boolean) as AbortSignal[]
+    const signal = signals.length ? AbortSignal.any(signals) : undefined
+    let parentId = ctx.claimToolUse(args.prompt)
+    if (edits && !(await ctx.authorizeEdit(args, signal))) {
+      return { content: [{ type: 'text' as const, text: 'O usuário negou esta ação: o subagente GPT não pode editar arquivos agora.' }], isError: true }
+    }
+    if (!parentId) {
+      parentId = `gpt-${randomUUID()}`
+      emit(conversationId, {
+        type: 'item-add',
+        item: { kind: 'tool', id: parentId, name: toolName, title: args.description ?? args.prompt.slice(0, 80), status: 'running', input: args, startedAt: Date.now() }
+      })
+    }
+
+    if (!bg) {
+      const r = await work(args, parentId, sandbox, signal)
+      return { content: [{ type: 'text' as const, text: r.text }], isError: r.status === 'failed' }
+    }
+
+    const taskId = `gpt-${randomUUID().slice(0, 8)}`
+    const description = args.description ?? args.prompt.slice(0, 80)
+    ctx.background.start({ id: taskId, itemId: parentId, description, abort: own })
+    const itemId = parentId
+    void work(args, itemId, sandbox, signal)
+      .catch((e: Error): AgentOutcome => ({ status: 'failed', text: `Falha no subagente GPT: ${e.message}`, finalText: '' }))
+      .then((r) => ctx.background.finish(taskId, r))
+    return {
+      content: [
+        {
+          type: 'text' as const,
+          text:
+            `Subagente GPT iniciado em segundo plano (task_id: ${taskId}, "${description}"). ` +
+            'O resultado chega numa <task-notification> quando ele terminar. Continue com outras tarefas; não consulte o status.'
+        }
+      ]
     }
   }
 
@@ -198,16 +317,17 @@ export function createGptServer(ctx: GptServerContext) {
     'Delega uma tarefa de LEITURA (análise, revisão de código, pesquisa no projeto, planejamento, segunda opinião) a um subagente GPT. ' +
       'Ele não altera arquivos. Vários podem rodar em paralelo. O subagente não vê esta conversa: o prompt precisa ser completo.',
     schema,
-    (args, extra) => runAgent(args, extra, 'read-only', GPT_AGENT_TOOL),
+    (args, extra) => runAgent(args, extra, false, GPT_AGENT_TOOL),
     { annotations: { readOnlyHint: true } }
   )
 
   const gptAgentEdit = tool(
     'gpt_agent_edit',
     'Delega a um subagente GPT uma tarefa que precisa ALTERAR arquivos na pasta do projeto (implementar, corrigir, refatorar). ' +
-      'O subagente não vê esta conversa: o prompt precisa ser completo, com critério de pronto.',
+      'O subagente não vê esta conversa: o prompt precisa ser completo, com critério de pronto. ' +
+      'Tarefas longas: use run_in_background: true e continue trabalhando enquanto ele roda.',
     schema,
-    (args, extra) => runAgent(args, extra, 'workspace-write', GPT_AGENT_EDIT_TOOL),
+    (args, extra) => runAgent(args, extra, true, GPT_AGENT_EDIT_TOOL),
     // O Claude Code só roda ferramentas MCP em paralelo quando têm readOnlyHint; sem isso três
     // subagentes de edição "em paralelo" rodavam um depois do outro. A permissão de edição não
     // depende disso: runAgent chama ctx.authorizeEdit antes de começar.

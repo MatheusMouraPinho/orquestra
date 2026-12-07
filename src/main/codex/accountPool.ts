@@ -1,3 +1,4 @@
+import type { CodexAccountInfo } from '../../shared/types'
 import { getSettings } from '../settings'
 import { isAvailable, listAccounts, resolveActive } from './accounts'
 
@@ -17,6 +18,48 @@ export function pickAccount(preferred: string | null | undefined, exclude: Set<s
     if (isAvailable(a.id)) return a.id
   }
   return null
+}
+
+// ------------------------------------------------------------------ subagentes: espalhar entre as contas
+
+/** Subagentes GPT rodando agora em cada conta (todas as conversas). */
+const running = new Map<string, number>()
+
+export function agentStarted(id: string): void {
+  running.set(id, (running.get(id) ?? 0) + 1)
+}
+
+export function agentFinished(id: string): void {
+  const n = (running.get(id) ?? 0) - 1
+  if (n > 0) running.set(id, n)
+  else running.delete(id)
+}
+
+/** Quanto a conta já gastou (o pior entre a janela de 5 h e a semanal), 0–100. */
+function used(a: CodexAccountInfo): number {
+  return Math.max(a.primary?.usedPercent ?? 0, a.secondary?.usedPercent ?? 0)
+}
+
+/** Ainda tem folga para uma tarefa nova (perto do limite ela pode parar no meio). */
+function roomy(a: CodexAccountInfo): boolean {
+  return (a.primary?.usedPercent ?? 0) < 85 && (a.secondary?.usedPercent ?? 0) < 95
+}
+
+/**
+ * Conta para um subagente sem conta fixa: espalha o trabalho. Fica na preferida (a do thread que
+ * está continuando) enquanto ela tiver folga; senão vai para a com menos subagentes rodando agora e,
+ * empatando, a que gastou menos (e por fim a ordem da tela Contas). Contas perto do limite só entram
+ * quando todas estão assim.
+ */
+export function pickAgentAccount(preferred: string | null | undefined, exclude: Set<string> = new Set()): string | null {
+  const accs = listAccounts().filter((a) => !exclude.has(a.id) && isAvailable(a.id))
+  if (!accs.length) return null
+  const pref = preferred ? accs.find((a) => a.id === resolveActive(preferred)) : undefined
+  if (pref && roomy(pref)) return pref.id
+  const pool = accs.some(roomy) ? accs.filter(roomy) : accs
+  const busy = (a: CodexAccountInfo): number => running.get(a.id) ?? 0
+  pool.sort((a, b) => busy(a) - busy(b) || Math.round(used(a) / 10) - Math.round(used(b) / 10) || a.priority - b.priority)
+  return pool[0].id
 }
 
 export function noAccountMessage(preferred: string | null | undefined): string {

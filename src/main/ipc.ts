@@ -1,4 +1,4 @@
-import { dialog, ipcMain, shell, BrowserWindow } from 'electron'
+import { app, dialog, ipcMain, shell, BrowserWindow } from 'electron'
 import type { AppSettings, ConversationMeta, NewConversationInput, PermissionDecision, RuntimeKind, StatusInfo } from '../shared/types'
 import * as store from './store/conversations'
 import { answerPermission, emit, pendingPermissions } from './bus'
@@ -112,7 +112,8 @@ export function registerIpc(): void {
       claudeVersion: rt.claude.version,
       claudeLoggedIn: !!auth.loggedIn,
       claudeAuthMethod: auth.authMethod ?? null,
-      dataDir: dataDir()
+      dataDir: dataDir(),
+      appVersion: app.getVersion()
     }
   })
   // ---------------------------------------------------------- Claude Code / Codex no PC

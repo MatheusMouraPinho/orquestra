@@ -53,6 +53,9 @@ function mapDecision(method: string, d: PermissionDecision): unknown {
 /** Conversa com GPT como modelo principal. */
 export class CodexSession {
   private abort: AbortController | null = null
+  /** Manda mais uma mensagem para dentro do turno em andamento. */
+  private steer: { current: ((text: string) => Promise<void>) | null } = { current: null }
+  private queued: string[] = []
   busy = false
 
   constructor(public readonly conversationId: string) {}
@@ -118,12 +121,28 @@ export class CodexSession {
     throw new Error(`Pedido não suportado: ${method}`)
   }
 
-  async send(text: string): Promise<void> {
-    if (this.busy) throw new Error('Aguarde a resposta atual terminar (ou clique em Parar).')
+  /**
+   * Com o GPT trabalhando, a mensagem entra no turno em andamento (turn/steer); se não der (o turno
+   * está acabando), fica na fila e vira o próximo turno.
+   */
+  async send(text: string, echo = true): Promise<void> {
     const id = this.conversationId
     const start = this.conv()
     const firstMessage = !start.items.some((i) => i.kind === 'user')
-    emit(id, { type: 'item-add', item: { kind: 'user', id: randomUUID(), text, ts: Date.now() } })
+    if (echo) emit(id, { type: 'item-add', item: { kind: 'user', id: randomUUID(), text, ts: Date.now() } })
+    if (this.busy) {
+      const steer = this.steer.current
+      if (steer) {
+        try {
+          await steer(text)
+          return
+        } catch {
+          /* o turno já estava fechando: vai para a fila */
+        }
+      }
+      this.queued.push(text)
+      return
+    }
     if (firstMessage) emit(id, { type: 'meta', patch: { title: text.slice(0, 60) } })
     this.busy = true
     emit(id, { type: 'busy', busy: true })
@@ -166,7 +185,8 @@ export class CodexSession {
             text,
             developerInstructions: !sameThread && hasHistory ? transcriptSeed(c) : null,
             signal: this.abort.signal,
-            onServerRequest: (m, p) => this.approval(m, p)
+            onServerRequest: (m, p) => this.approval(m, p),
+            steer: this.steer
           })
         } catch (e) {
           if (isUsageLimitError(e) && getSettings().autoFallback) {
@@ -201,13 +221,18 @@ export class CodexSession {
     } catch (e) {
       emit(id, { type: 'item-add', item: { kind: 'notice', id: randomUUID(), level: 'error', text: (e as Error).message, fix: codexFix(e) } })
     } finally {
+      const stopped = !!this.abort?.signal.aborted
       this.busy = false
       this.abort = null
       emit(id, { type: 'busy', busy: false })
+      // mensagens mandadas no fim do turno: seguem como o próximo (Parar descarta)
+      const next = this.queued.splice(0)
+      if (next.length && !stopped) void this.send(next.join('\n\n'), false)
     }
   }
 
   stop(): void {
+    this.queued = []
     this.abort?.abort()
     denyPendingFor(this.conversationId)
   }

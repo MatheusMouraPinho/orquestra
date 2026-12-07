@@ -3,7 +3,7 @@ import { Spinner } from './ui'
 import LimitsPanel from './LimitsPanel'
 
 export default function Sidebar(): React.JSX.Element {
-  const { conversations, currentId, busy, view, setView, open, accounts } = useStore()
+  const { conversations, currentId, busy, view, setView, open, accounts, status } = useStore()
   const limited = accounts.filter((a) => a.limitedUntil && !a.standby).length
 
   const remove = async (id: string, title: string): Promise<void> => {
@@ -22,6 +22,11 @@ export default function Sidebar(): React.JSX.Element {
       <div className="flex items-center gap-2 pb-2 pl-4 pr-2 pt-4">
         <div className="h-5 w-5 rounded-full bg-gradient-to-br from-claude to-gpt" />
         <span className="text-[15px] font-semibold">Orquestra</span>
+        {status?.appVersion && (
+          <span className="mt-0.5 text-[11px] text-faint" title="Versão do Orquestra">
+            v{status.appVersion}
+          </span>
+        )}
         <button
           className={`ml-auto flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] ${
             view === 'settings' ? 'bg-panel2 text-fg' : 'text-muted hover:bg-panel hover:text-fg'

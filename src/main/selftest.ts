@@ -13,6 +13,7 @@ import { ClaudeSession } from './claude/claudeSession'
 import { downloadRuntime, refreshRuntime, runtimeStatus } from './runtime'
 import { getClaudeUsage } from './claude/usage'
 import { listCodexModels } from './codex/accounts'
+import { runCodexTurn } from './codex/codexRunner'
 
 /** Limites do Claude agora (para medir quanto um teste gastou). */
 async function claudeLimits(): Promise<unknown> {
@@ -50,6 +51,22 @@ export async function runSelfTest(kind: string): Promise<void> {
   try {
     await refreshAll()
     const accs = listAccounts()
+    if (kind === 'gpt-migrate') {
+      // thread começa numa conta e continua em outra (fork com o histórico): tem que lembrar a palavra
+      const [a, b] = accs.filter((x) => x.loggedIn && !x.standby && !x.limitedUntil)
+      if (!b) throw new Error('precisa de 2 contas logadas')
+      const base = { conversationId: 'selftest-migrate', parentId: null, cwd, model: 'gpt-6.2-astra', effort: 'low', sandbox: 'read-only' as const, approvalPolicy: 'never' as const }
+      const r1 = await runCodexTurn({ ...base, accountId: a.id, text: 'Guarde a palavra-código ABACAXI. Conte os arquivos .txt desta pasta e responda só o número.' })
+      const r2 = await runCodexTurn({
+        ...base,
+        accountId: b.id,
+        forkFrom: r1.threadPath ? { threadId: r1.threadId, path: r1.threadPath } : null,
+        text: 'Qual era a palavra-código e o número que você respondeu antes? Responda os dois numa linha.'
+      })
+      result.migrate = { from: a.label, to: b.label, t1: [r1.threadId, r1.finalText, r1.threadPath], t2: [r2.threadId, r2.finalText, r2.threadPath], status: [r1.status, r2.status] }
+      result.ok = r2.threadId !== r1.threadId && /abacaxi/i.test(r2.finalText) && !!r2.threadPath?.includes(b.id)
+      throw Object.assign(new Error('fim'), { done: true })
+    }
     result.accounts = accs.map((a) => ({ label: a.label, loggedIn: a.loggedIn, standby: a.standby, limitedUntil: a.limitedUntil, plan: a.planType }))
     const logged = accs.filter((a) => a.loggedIn && !a.standby)
 
@@ -57,6 +74,8 @@ export async function runSelfTest(kind: string): Promise<void> {
     let prompts: string[]
     /** between[i] roda antes do prompt i. */
     const between: Record<number, (id: string) => Promise<void>> = {}
+    /** during[i] roda junto com o turno i (depois do envio). */
+    const during: Record<number, (id: string) => Promise<void>> = {}
 
     if (kind === 'codex' || kind === 'fallback') {
       if (!logged.length) throw new Error('nenhuma conta Codex logada')
@@ -126,6 +145,26 @@ export async function runSelfTest(kind: string): Promise<void> {
       prompts = [
         'Use a ferramenta Agent com run_in_background: true (subagent_type general-purpose) pedindo para ele rodar `sleep 20` no Bash e depois responder só "feito". Não espere por ele: responda só "lancei" e termine seu turno.'
       ]
+    } else if (kind === 'gpt-background') {
+      input = {
+        provider: 'claude',
+        cwd,
+        model: 'haiku',
+        permissionMode: 'auto',
+        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.2-sol', 'gpt-6.2-astra'], gptAccountId: null, gptEffort: 'low' }
+      }
+      prompts = [
+        'Lance DOIS subagentes GPT de leitura (gpt_agent) com run_in_background: true, na mesma resposta: um conta os arquivos .txt desta pasta, o outro conta os .md. ' +
+          'Não espere por eles: responda só "lancei" e termine. Quando os resultados chegarem, diga os dois números numa linha.'
+      ]
+      // mensagem mandada com o Claude trabalhando: tem que entrar sem esperar o fim
+      during[0] = async (id) => {
+        const t0 = Date.now()
+        while (!getSession(id).busy && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 100))
+        await new Promise((r) => setTimeout(r, 1500))
+        result.midTurnBusy = getSession(id).busy
+        await getSession(id).send('Ah, e inclua a palavra BANANA na sua próxima resposta.')
+      }
     } else if (kind === 'ultracode-real') {
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')
       const dir = join('D:\\Orquestra', `teste-ultra-${stamp}`)
@@ -150,12 +189,14 @@ export async function runSelfTest(kind: string): Promise<void> {
       if (between[i]) await between[i](conv.id)
       const t0 = Date.now()
       await s.send(prompt)
+      const side = during[i]?.(conv.id).catch((e) => (result.duringError = String(e)))
       const deadline = Date.now() + Number(process.env.ORQUESTRA_SELFTEST_TIMEOUT_MIN ?? 8) * 60_000
       let firstReplyMs = 0
       while (working() && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 500))
         if (!firstReplyMs && !s.busy) firstReplyMs = Date.now() - t0
       }
+      await side
       turns.push({ prompt, timedOut: working(), ms: Date.now() - t0, firstReplyMs: firstReplyMs || Date.now() - t0 })
       if (working()) break
     }
@@ -194,6 +235,19 @@ export async function runSelfTest(kind: string): Promise<void> {
       const replyAfter = notice >= 0 && c.items.slice(notice).some((i) => i.kind === 'text' && !(i as any).parentId && i.text.trim())
       result.background = { notice: notice >= 0, replyAfter, turnEnds: c.items.filter((i) => i.kind === 'turn-end').length, busyNow: s.busy }
       result.ok = result.ok && tasks.some((t) => t.type === 'local_agent' && t.status === 'completed') && replyAfter && !s.busy
+    }
+    if (kind === 'gpt-background') {
+      const gpt = tasks.filter((t) => t.type === 'gpt_agent')
+      const top = c.items.filter((i) => i.kind === 'text' && !(i as any).parentId).map((i) => (i as any).text as string)
+      result.gptBackground = {
+        tasks: gpt.map((t) => ({ status: t.status, ms: (t.endedAt ?? 0) - t.startedAt })),
+        notices: c.items.filter((i) => i.kind === 'notice').map((i) => (i as any).text),
+        banana: top.some((t) => /banana/i.test(t)),
+        replies: top.map((t) => t.slice(0, 200)),
+        turnEnds: c.items.filter((i) => i.kind === 'turn-end').length,
+        toolTimes: c.items.filter((i) => i.kind === 'tool').map((i) => [(i as any).name, (i as any).startedAt ? 'start' : '-', (i as any).endedAt ? 'end' : '-'])
+      }
+      result.ok = result.ok && gpt.length === 2 && gpt.every((t) => t.status === 'completed') && top.some((t) => /banana/i.test(t))
     }
     if (kind === 'ultracode-real') {
       // o painel de uso demora um pouco para refletir o gasto
@@ -235,8 +289,10 @@ export async function runSelfTest(kind: string): Promise<void> {
       result.ok = result.ok && on(0) && !on(1) && on(2) && (result.liveApplied as boolean[]).every(Boolean)
     }
   } catch (e) {
-    result.ok = false
-    result.error = (e as Error).stack ?? String(e)
+    if (!(e as any).done) {
+      result.ok = false
+      result.error = (e as Error).stack ?? String(e)
+    }
   }
   for (const fn of cleanup) {
     try {
