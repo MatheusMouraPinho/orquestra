@@ -38,6 +38,7 @@ const SUB_OFF: SubagentConfig = { enabled: false, preset: 'gpt', gptModels: [], 
  *  ultracode-real  Opus 5.5 + Subagentes Claude corrigindo um projeto com bugs e escrevendo testes (gasta de verdade)
  *  background subagente Claude em segundo plano: o card acompanha e o Claude responde sozinho quando ele termina
  *  image-claude / image-codex  print anexado (quadrado vermelho): o modelo tem que dizer a cor
+ *  gpt-capacity  subagente GPT com um "sem capacidade" fingido: tem que terminar em outra conta, mesmo modelo
  *  queue      mensagem mandada no meio de um sleep: fica "na fila", "Enviar agora" interrompe e ela vira "entregue"
  */
 export async function runSelfTest(kind: string): Promise<void> {
@@ -170,6 +171,16 @@ export async function runSelfTest(kind: string): Promise<void> {
         result.midTurnBusy = getSession(id).busy
         await getSession(id).send('Ah, e inclua a palavra BANANA na sua próxima resposta.')
       }
+    } else if (kind === 'gpt-capacity') {
+      process.env.ORQUESTRA_FAKE_CAPACITY = '1'
+      input = {
+        provider: 'claude',
+        cwd,
+        model: 'haiku',
+        permissionMode: 'auto',
+        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.2-astra'], gptAccountId: null, gptEffort: 'low' }
+      }
+      prompts = ['Use um subagente GPT de leitura (gpt_agent, sem segundo plano) para contar quantos arquivos .txt existem nesta pasta. Depois me diga só o número.']
     } else if (kind === 'queue') {
       input = { provider: 'claude', cwd, model: 'haiku', permissionMode: 'auto', subagents: SUB_OFF }
       // resposta longa sem ferramentas: não tem pausa para a mensagem entrar, ela fica na fila
@@ -291,6 +302,14 @@ export async function runSelfTest(kind: string): Promise<void> {
         toolTimes: c.items.filter((i) => i.kind === 'tool').map((i) => [(i as any).name, (i as any).startedAt ? 'start' : '-', (i as any).endedAt ? 'end' : '-'])
       }
       result.ok = result.ok && gpt.length === 2 && gpt.every((t) => t.status === 'completed') && top.some((t) => /banana/i.test(t))
+    }
+    if (kind === 'gpt-capacity') {
+      const agent = c.items.find((i) => i.kind === 'tool' && /gpt_agent/.test(i.name)) as any
+      const notices = c.items.filter((i) => i.kind === 'notice' && (i as any).parentId === agent?.id).map((i) => (i as any).text as string)
+      const top = c.items.filter((i) => i.kind === 'text' && !(i as any).parentId).map((i) => (i as any).text as string)
+      result.capacity = { status: agent?.status, subagent: agent?.subagent, notices, replies: top }
+      result.ok =
+        result.ok && agent?.status === 'done' && notices.some((t) => /continuando na conta/.test(t)) && agent?.subagent?.model === 'gpt-6.2-astra' && top.some((t) => /\b2\b/.test(t))
     }
     if (kind === 'queue') {
       const top = c.items.filter((i) => i.kind === 'text' && !(i as any).parentId).map((i) => (i as any).text as string)

@@ -62,6 +62,29 @@ export function pickAgentAccount(preferred: string | null | undefined, exclude: 
   return pool[0].id
 }
 
+// ------------------------------------------------------------------ falta de capacidade por conta
+
+/**
+ * "Selected model is at capacity" vem por conta: enquanto uma conta bate nisso a cada poucos minutos,
+ * outra roda o mesmo modelo normalmente. A conta que bateu fica de lado (para esse modelo) por um tempo.
+ */
+const CAPACITY_COOLDOWN_MS = 15 * 60_000
+const capacityAt = new Map<string, number>()
+
+export function markCapacity(accountId: string, model: string): void {
+  capacityAt.set(`${accountId}|${model}`, Date.now())
+}
+
+/** Contas que ficaram sem capacidade neste modelo há pouco. */
+export function capacityHot(model: string): Set<string> {
+  const out = new Set<string>()
+  for (const [k, t] of capacityAt) {
+    if (Date.now() - t > CAPACITY_COOLDOWN_MS) capacityAt.delete(k)
+    else if (k.endsWith(`|${model}`)) out.add(k.slice(0, k.length - model.length - 1))
+  }
+  return out
+}
+
 export function noAccountMessage(preferred: string | null | undefined): string {
   const accs = listAccounts()
   if (!accs.length) return 'Nenhuma conta Codex cadastrada. Adicione uma em "Contas".'

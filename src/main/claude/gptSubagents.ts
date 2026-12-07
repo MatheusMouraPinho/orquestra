@@ -8,7 +8,7 @@ import { subagentMode } from '../../shared/subagents'
 import { emit } from '../bus'
 import { getSettings } from '../settings'
 import { accountHome, accountLabel, listAccounts, markUsageLimited } from '../codex/accounts'
-import { agentFinished, agentStarted, noAccountMessage, pickAccount, pickAgentAccount } from '../codex/accountPool'
+import { agentFinished, agentStarted, capacityHot, markCapacity, noAccountMessage, pickAccount, pickAgentAccount } from '../codex/accountPool'
 import { runCodexTurn } from '../codex/codexRunner'
 import { isUsageLimitError } from '../codex/codexSession'
 
@@ -196,8 +196,11 @@ export function createGptServer(ctx: GptServerContext) {
     for (;;) {
       if (threadId && !threadAccount.has(threadId)) locateThread(threadId)
       const owner = threadId ? (threadAccount.get(threadId) ?? null) : null
-      // conta fixa: ela (e a ordem da tela Contas se ela cair); automático: espalha entre as contas
-      const accountId = pinned ? pickAccount(pinned, tried) : pickAgentAccount(owner, tried)
+      // conta fixa: ela (e a ordem da tela Contas se ela cair); automático: espalha entre as contas,
+      // fugindo das que acabaram de ficar sem capacidade neste modelo (se todas estiverem, usa assim mesmo)
+      const accountId = pinned
+        ? pickAccount(pinned, tried)
+        : (pickAgentAccount(owner, new Set([...tried, ...capacityHot(model)])) ?? pickAgentAccount(owner, tried))
       if (!accountId) return { status: 'failed', text: noAccountMessage(pinned), finalText: '' }
       tried.add(accountId)
       // thread de outra conta (limite, ou a dele está cheia): leva o histórico junto em vez de recomeçar
@@ -237,6 +240,26 @@ export function createGptServer(ctx: GptServerContext) {
         if (r.capacity && !signal?.aborted) {
           const now = Date.now()
           fullAt.set(model, now)
+          markCapacity(accountId, model)
+          // Outra conta com o mesmo modelo livre: continua lá já (o fork leva o histórico). A falta de
+          // capacidade costuma ser da conta: as outras seguem rodando o mesmo modelo normalmente.
+          const elsewhere = pinned ? null : pickAgentAccount(null, new Set([...tried, ...capacityHot(model)]))
+          if (elsewhere) {
+            emit(conversationId, {
+              type: 'item-add',
+              item: {
+                kind: 'notice',
+                id: randomUUID(),
+                level: 'warn',
+                parentId,
+                text: `${model} ficou sem capacidade na conta "${accountLabel(accountId)}" — continuando na conta "${accountLabel(elsewhere)}" com o mesmo modelo.`
+              }
+            })
+            threadId = r.threadId
+            tried.delete(accountId)
+            text = 'A OpenAI ficou sem capacidade nesta conta no meio da tarefa. Continue a mesma tarefa de onde parou.'
+            continue
+          }
           // turno que caiu logo no começo: os modelos estão todos cheios, espera mais antes de tentar de novo
           quickFails = now - turnStart < 30_000 ? quickFails + 1 : 0
           // trocando: o modelo que está há mais tempo sem faltar capacidade (o que nunca faltou vem primeiro)
@@ -261,14 +284,14 @@ export function createGptServer(ctx: GptServerContext) {
           })
           if (wait) await pause(wait, signal)
           if (signal?.aborted) return { status: 'stopped', text: 'Subagente GPT parado enquanto esperava capacidade na OpenAI.', finalText: '' }
-          model = next
-          // mesmo thread e mesma conta: o novo modelo continua de onde o outro parou
-          threadId = r.threadId
-          tried.delete(accountId)
           text =
             next === model
               ? 'A OpenAI ficou sem capacidade no meio da tarefa. Continue a mesma tarefa de onde parou.'
               : 'O modelo anterior ficou sem capacidade no meio da tarefa. Continue a mesma tarefa de onde parou.'
+          model = next
+          // mesmo thread (e a conta que estiver melhor): continua de onde parou
+          threadId = r.threadId
+          tried.delete(accountId)
           continue
         }
         if (r.usageLimit) {

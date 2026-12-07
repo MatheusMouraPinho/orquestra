@@ -132,7 +132,7 @@ export default function SettingsPage(): React.JSX.Element {
             </SettingRow>
             <SettingRow
               title="Trocar de modelo quando faltar capacidade"
-              description="Se o modelo que o Claude escolheu ficar sem capacidade na OpenAI, o subagente continua no outro modelo liberado. Desligado: fica no mesmo modelo e tenta de novo em 1 min (depois 2, 4… até 5 min)."
+              description="Se o modelo que o Claude escolheu ficar sem capacidade na OpenAI, o subagente continua no outro modelo liberado. Desligado: fica no mesmo modelo e passa para outra conta (a falta de capacidade costuma ser da conta); se todas estiverem cheias, tenta de novo em 1 min (depois 2, 4… até 5 min)."
             >
               <Toggle checked={draft.gptCapacitySwitch} color="gpt" onChange={(v) => set('gptCapacitySwitch', v)} />
             </SettingRow>
