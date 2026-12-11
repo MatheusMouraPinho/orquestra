@@ -14,6 +14,7 @@ import { imageType } from '../attachments'
 import { noteRateLimitEvent, refreshClaudeUsage } from './usage'
 import {
   createGptServer,
+  gptConfigNote,
   GPT_ACCOUNTS_TOOL,
   GPT_AGENT_EDIT_TOOL,
   GPT_AGENT_TOOL,
@@ -65,8 +66,13 @@ function userSetsCompactWindow(cwd: string): boolean {
   })
 }
 
-/** O que dos subagentes GPT exige reabrir a sessão (servidor MCP montado na abertura). */
+/** Subagentes GPT ligados exige reabrir a sessão (o servidor MCP entra na abertura); o resto muda ao vivo. */
 function gptSetup(c: ConversationMeta): string {
+  return gptEnabled(c.subagents) ? 'on' : 'off'
+}
+
+/** Modelos, conta e raciocínio dos subagentes GPT: mudam ao vivo (o Claude recebe uma nota). */
+function gptChoice(c: ConversationMeta): string {
   const cfg = c.subagents
   return gptEnabled(cfg) ? JSON.stringify([cfg!.gptModels, cfg!.gptAccountId, cfg!.gptEffort]) : 'off'
 }
@@ -147,6 +153,8 @@ export class ClaudeSession {
   private queuedUser = new Set<string>()
   /** "Enviar agora": o turno foi interrompido de propósito (o aviso de turno cortado não é erro). */
   private softStop = false
+  /** Configuração dos subagentes GPT mudou com a sessão aberta: vai para o Claude junto da próxima mensagem. */
+  private gptNote: string | null = null
 
   constructor(public readonly conversationId: string) {}
 
@@ -182,7 +190,8 @@ export class ClaudeSession {
             [GPT_SERVER]: createGptServer({
               conversationId: this.conversationId,
               cwd: () => this.conv().cwd,
-              config: cfg!,
+              // lida a cada chamada: mudar modelos/conta/raciocínio no chat vale na hora
+              config: () => this.conv().subagents ?? cfg!,
               models,
               claimToolUse: (prompt) => this.claimGpt(prompt),
               authorizeEdit: (input, signal) => this.authorizeGptEdit(input, signal),
@@ -767,6 +776,10 @@ export class ClaudeSession {
     await this.ensureQuery()
     const uuid = randomUUID()
     if (during) this.queuedUser.add(uuid)
+    // mudança nos subagentes GPT com a sessão aberta: o Claude fica sabendo antes da mensagem
+    const note = this.gptNote
+    this.gptNote = null
+    const content = note ? `${note}\n\n${text}` : text
     emit(id, {
       type: 'item-add',
       item: { kind: 'user', id: uuid, text, ts: Date.now(), ...(images.length ? { images } : {}), ...(during ? { delivery: 'queued' as const } : {}) }
@@ -778,7 +791,7 @@ export class ClaudeSession {
     }
     this.input!.push({
       type: 'user',
-      message: { role: 'user', content: images.length ? withImages(text, images) : text },
+      message: { role: 'user', content: images.length ? withImages(content, images) : content },
       parent_tool_use_id: null,
       origin: { kind: 'human' },
       uuid: uuid as SDKUserMessage['uuid'],
@@ -832,8 +845,13 @@ export class ClaudeSession {
         .applyFlagSettings({ ...(effortChanged ? { effortLevel: effortOf(next) } : {}), ...(ultracodeOn(next.subagents) ? ULTRACODE_ON : ULTRACODE_OFF) })
         .catch(() => this.dispose())
     }
-    // Subagentes GPT entram como servidor MCP na abertura da sessão: mudou, reabre (com resume)
+    // Subagentes GPT entram como servidor MCP na abertura da sessão: ligou/desligou, reabre (com resume)
     if (prev.cwd !== next.cwd || gptSetup(prev) !== gptSetup(next)) this.restart()
+    // modelos, conta ou raciocínio: o servidor já lê a configuração atual; falta contar ao Claude
+    else if (gptChoice(prev) !== gptChoice(next)) {
+      const models = await listCodexModels().catch(() => [])
+      this.gptNote = gptConfigNote(next.subagents, models)
+    }
   }
 
   dispose(): void {

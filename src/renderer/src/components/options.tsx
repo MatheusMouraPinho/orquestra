@@ -82,8 +82,9 @@ export function effectiveClaudeModel(model: string | null | undefined, recommend
   return model || recommended || models.find((m) => !m.value.startsWith('claude-'))?.value || 'opus'
 }
 
-export function codexModelOptions(models: CodexModelInfo[]): PickOption[] {
-  return models.map((m) => ({ value: m.id, label: m.displayName || m.id, description: m.description, tag: m.isDefault ? 'recomendado' : undefined }))
+/** Modelos GPT para escolher: sem os obsoletos (o atual fica, mesmo se for obsoleto). */
+export function codexModelOptions(models: CodexModelInfo[], current?: string | null): PickOption[] {
+  return models.filter((m) => !m.obsolete || m.id === current).map((m) => ({ value: m.id, label: m.displayName || m.id, description: m.description, tag: m.isDefault ? 'recomendado' : undefined }))
 }
 
 /** Quantos modelos GPT aparecem antes do "Exibir mais". */
@@ -119,9 +120,9 @@ export function codexEffortOptions(model: CodexModelInfo | null | undefined, all
   return effortLevelOptions(efforts, model?.defaultEffort ?? null)
 }
 
-/** Raciocínio dos subagentes GPT: "" = Auto (o Claude escolhe o nível em cada tarefa, de Alto pra cima). */
+/** Raciocínio dos subagentes GPT: "" = Auto (o Claude escolhe o nível em cada tarefa pela dificuldade). */
 export function effortOptions(efforts: string[]): PickOption[] {
-  return [{ value: '', label: 'Auto', tag: 'o Claude decide · Alto+' }, ...effortLevelOptions(efforts, null)]
+  return [{ value: '', label: 'Auto', tag: 'o Claude decide' }, ...effortLevelOptions(efforts, null)]
 }
 
 export function planIcon(plan: string | null | undefined, size = 13): React.JSX.Element {
@@ -140,7 +141,7 @@ export function accountOptions(accounts: CodexAccountInfo[], auto = false): Pick
     label: a.label,
     description: usageText(a) || undefined,
     icon: planIcon(a.planType),
-    tag: a.limitedUntil ? 'no limite' : !a.loggedIn ? 'sem login' : undefined,
+    tag: a.paused ? 'pausada' : a.limitedUntil ? 'no limite' : !a.loggedIn ? 'sem login' : undefined,
     disabled: !a.loggedIn
   }))
   if (auto) opts.unshift({ value: '', label: 'Automática', tag: 'pela prioridade' })

@@ -260,6 +260,7 @@ function kindOf(plan: string | null | undefined): Kind {
 }
 
 function shortUsage(a: CodexAccountInfo): string {
+  if (a.paused) return 'pausada'
   if (a.limitedUntil) return `no limite até ${fmtTime(a.limitedUntil)}`
   const parts = [a.primary && `5 h ${Math.round(a.primary.usedPercent)}%`, a.secondary && `sem ${Math.round(a.secondary.usedPercent)}%`].filter(Boolean)
   return parts.join(' · ') || 'logada'
@@ -301,6 +302,8 @@ function CodexCard({ a, all, first, last }: { a: CodexAccountInfo; all: CodexAcc
     <Pill tone="warn">fazendo login…</Pill>
   ) : !a.loggedIn ? (
     <Pill tone="muted">sem login</Pill>
+  ) : a.paused ? (
+    <Pill tone="warn">pausada</Pill>
   ) : a.limitedUntil ? (
     <Pill tone="warn">no limite até {fmtTime(a.limitedUntil)}</Pill>
   ) : (
@@ -408,10 +411,20 @@ function CodexCard({ a, all, first, last }: { a: CodexAccountInfo; all: CodexAcc
           <Button
             variant="ghost"
             disabled={!!busy}
-            onClick={() => void run('limit', () => api.setAccountLimited(a.id, !a.limitedUntil))}
-            title="Para testar a troca automática de conta"
+            onClick={() => void run('pause', () => api.setAccountPaused(a.id, !a.paused))}
+            title={a.paused ? 'Volta a usar esta conta' : 'Não usa esta conta (chat, subagentes e troca automática) até você retomar'}
           >
-            {Icon.pause(13)} {a.limitedUntil ? 'Liberar conta' : 'Simular limite'}
+            {Icon.pause(13)} {a.paused ? 'Retomar conta' : 'Pausar conta'}
+          </Button>
+        )}
+        {a.loggedIn && a.limitedUntil && (
+          <Button
+            variant="ghost"
+            disabled={!!busy}
+            onClick={() => void run('limit', () => api.setAccountLimited(a.id, false))}
+            title="Tira a marca de limite (se a conta já voltou antes do horário)"
+          >
+            Liberar conta
           </Button>
         )}
         {a.loggedIn && a.email && !alt && !pending && (

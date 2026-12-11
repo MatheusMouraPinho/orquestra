@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { RateWindow } from '@shared/types'
 import { isPersonalPlan, planOptions, shortEmail, visibleAccounts } from '@shared/names'
 import { useStore } from '../store'
-import { Icon, KindRadio, Spinner, fmtTime } from './ui'
+import { Icon, KindRadio, Spinner, exhaustedUntil, fmtTime, fmtUntil } from './ui'
 
 function windowShort(w: RateWindow): string {
   const m = w.windowDurationMins
@@ -110,7 +110,17 @@ export default function LimitsPanel(): React.JSX.Element {
                 personal={isPersonalPlan(cu.subscription) ? 'Pessoal' : null}
               />
             }
-            note={cu.fiveHour || cu.sevenDay ? null : cu.error ? 'indisponível' : '…'}
+            note={
+              cu.fiveHour || cu.sevenDay
+                ? (() => {
+                    const t = exhaustedUntil(cu.fiveHour, cu.sevenDay)
+                    return t ? `até ${fmtUntil(t)}` : null
+                  })()
+                : cu.error
+                  ? 'indisponível'
+                  : '…'
+            }
+            noteColor={exhaustedUntil(cu.fiveHour, cu.sevenDay) ? 'text-warn' : 'text-faint'}
             onClick={() => setView('accounts')}
             title={[
               cu.email ? `Claude · ${cu.email}` : 'Claude',
@@ -132,7 +142,9 @@ export default function LimitsPanel(): React.JSX.Element {
 
         {/* Contas Codex (quantas houver) */}
         {visibleAccounts(accounts).map((a) => {
-          const limited = a.limitedUntil != null
+          // limite marcado ou uma janela cheia (a marca pode chegar só no próximo uso/atualização)
+          const until = a.limitedUntil ?? exhaustedUntil(a.primary, a.secondary)
+          const limited = until != null || a.paused
           const options = planOptions(accounts, a)
           const biz = options.find((o) => !isPersonalPlan(o.planType))
           const pers = options.find((o) => isPersonalPlan(o.planType))
@@ -155,10 +167,14 @@ export default function LimitsPanel(): React.JSX.Element {
                   />
                 ) : null
               }
-              note={a.loginPending ? 'login…' : !a.loggedIn ? 'sem login' : limited ? `até ${new Date(a.limitedUntil!).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : null}
+              note={a.loginPending ? 'login…' : !a.loggedIn ? 'sem login' : a.paused ? 'pausada' : until ? `até ${fmtUntil(until)}` : null}
               noteColor={limited ? 'text-warn' : 'text-faint'}
               onClick={() => setView('accounts')}
-              title={a.email ? `Codex · ${a.email}${a.workspaceName ? ` (${a.workspaceName})` : ''}` : undefined}
+              title={
+                [a.email ? `Codex · ${a.email}${a.workspaceName ? ` (${a.workspaceName})` : ''}` : null, until ? `No limite até ${fmtTime(until)}` : null]
+                  .filter(Boolean)
+                  .join('\n') || undefined
+              }
             >
               {a.loggedIn && (a.primary || a.secondary) && (
                 <>

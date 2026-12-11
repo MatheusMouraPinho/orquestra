@@ -45,8 +45,7 @@ export function toolTitle(name: string, input: unknown): string {
 
 /** Nome amigável da ferramenta. */
 export function toolLabel(name: string): string {
-  if (name === 'mcp__gpt__gpt_agent') return 'Subagente GPT'
-  if (name === 'mcp__gpt__gpt_agent_edit') return 'Subagente GPT (edição)'
+  if (name === 'mcp__gpt__gpt_agent' || name === 'mcp__gpt__gpt_agent_edit') return 'Subagente GPT'
   if (name === 'mcp__gpt__gpt_accounts') return 'Contas GPT'
   if (name === 'Agent' || name === 'Task') return 'Subagente Claude'
   if (name === 'Workflow') return 'Workflow · Ultracode'

@@ -12,7 +12,7 @@ import type { TurnStartResponse } from './protocol/v2/TurnStartResponse'
 import type { ThreadItem } from './protocol/v2/ThreadItem'
 import type { Turn } from './protocol/v2/Turn'
 
-let fakedCapacity = false
+let fakedCapacity = 0
 
 /** Texto + prints anexados (o Codex lê o arquivo da imagem). */
 function userInput(text: string, images: string[] = []): unknown[] {
@@ -386,9 +386,9 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
           }
         }
         if (o.signal?.aborted) onAbort()
-        // diagnóstico (autoteste): finge um "sem capacidade" uma vez neste processo
-        if (process.env.ORQUESTRA_FAKE_CAPACITY && o.abortOnCapacity && !fakedCapacity) {
-          fakedCapacity = true
+        // diagnóstico (autoteste): finge "sem capacidade" nos primeiros N turnos deste processo (ORQUESTRA_FAKE_CAPACITY=N)
+        if (process.env.ORQUESTRA_FAKE_CAPACITY && o.abortOnCapacity && fakedCapacity < (Number(process.env.ORQUESTRA_FAKE_CAPACITY) || 1)) {
+          fakedCapacity++
           setTimeout(() => retrying('Selected model is at capacity. Please try a different model.', 330), 2000)
         }
       })

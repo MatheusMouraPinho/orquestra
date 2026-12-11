@@ -32,8 +32,9 @@ export default function SubagentPicker({
 }): React.JSX.Element {
   const { codexModels, accounts, settings } = useStore()
   const mode = subagentMode(value)
+  // sem os obsoletos (geração anterior / legado), a não ser que já estejam marcados
   const known = codexModels.length
-    ? codexModels.map((m) => ({ id: m.id, name: m.displayName || m.id, desc: m.description }))
+    ? codexModels.filter((m) => !m.obsolete || value.gptModels.includes(m.id)).map((m) => ({ id: m.id, name: m.displayName || m.id, desc: m.description }))
     : (settings?.defaultSubagents.gptModels ?? []).map((id) => ({ id, name: id, desc: '' }))
   // inclui modelos marcados que não vieram da lista
   for (const m of value.gptModels) if (!known.some((k) => k.id === m)) known.push({ id: m, name: m, desc: '' })
@@ -87,7 +88,7 @@ export default function SubagentPicker({
             <>
               <div>
                 <div className="mb-1.5 text-[12px] font-medium text-muted">Modelos liberados</div>
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   {shown.map((m) => {
                     const on = value.gptModels.includes(m.id)
                     return (
@@ -95,7 +96,8 @@ export default function SubagentPicker({
                         key={m.id}
                         type="button"
                         onClick={() => toggleModel(m.id)}
-                        className={`rounded-lg border px-2.5 py-1.5 text-left transition ${on ? 'border-gpt bg-gpt/10' : 'border-line hover:bg-panel2'}`}
+                        title={m.desc || undefined}
+                        className={`rounded-md border px-2 py-1 text-left transition ${on ? 'border-gpt bg-gpt/10' : 'border-line hover:bg-panel2'}`}
                       >
                         <div className="flex items-center gap-1.5 text-[12.5px]">
                           <span className={`flex h-3.5 w-3.5 items-center justify-center rounded border ${on ? 'border-gpt bg-gpt text-white' : 'border-faint'}`}>
@@ -103,7 +105,6 @@ export default function SubagentPicker({
                           </span>
                           <span className="truncate">{m.name}</span>
                         </div>
-                        {m.desc && <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-muted">{m.desc}</div>}
                       </button>
                     )
                   })}

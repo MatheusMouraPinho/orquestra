@@ -32,20 +32,20 @@ const SUB_OFF: SubagentConfig = { enabled: false, preset: 'gpt', gptModels: [], 
  *
  *  claude     Claude (haiku) em Auto mode usando uma ferramenta
  *  codex      conversa GPT criando um arquivo
- *  claude-gpt Claude delegando para subagente GPT com raciocínio "Auto" (tem que ficar em Alto ou mais)
+ *  claude-gpt Claude delegando para subagente GPT com raciocínio "Auto" (o Claude escolhe o nível pela tarefa)
  *  fallback   primeira conta "no limite": a conversa GPT tem que ir para a próxima
  *  switch     alterna um e-mail para o outro tipo de conta, usa e volta
  *  ultracode  abre com "Subagentes: Claude" (ultracode), desliga e religa ao vivo; confere no registro do Claude Code
  *  ultracode-real  Opus 5.5 + Subagentes Claude corrigindo um projeto com bugs e escrevendo testes (gasta de verdade)
  *  background subagente Claude em segundo plano: o card acompanha e o Claude responde sozinho quando ele termina
  *  image-claude / image-codex  print anexado (quadrado vermelho): o modelo tem que dizer a cor
- *  gpt-capacity  subagente GPT com um "sem capacidade" fingido: tem que terminar em outra conta, mesmo modelo
+ *  gpt-capacity  subagente GPT com 5 "sem capacidade" fingidos: tenta 4x na conta e na 5ª termina em outra, mesmo modelo
  *  queue      mensagem mandada no meio de um sleep: fica "na fila", "Enviar agora" interrompe e ela vira "entregue"
  */
 export async function runSelfTest(kind: string): Promise<void> {
   const out = process.env.ORQUESTRA_SELFTEST_OUT ?? join(app.getPath('userData'), `selftest-${kind}.json`)
   if (kind === 'runtime') return runtimeSelfTest(out)
-  const cwd = 'D:\\Orquestra\\teste-proj'
+  const cwd = process.env.ORQUESTRA_SELFTEST_CWD || 'D:\\Orquestra\\teste-proj'
   mkdirSync(cwd, { recursive: true })
   writeFileSync(join(cwd, 'a.txt'), 'arquivo a\n')
   writeFileSync(join(cwd, 'b.txt'), 'arquivo b\n')
@@ -202,7 +202,9 @@ export async function runSelfTest(kind: string): Promise<void> {
         await getSession(id).send('Ah, e inclua a palavra BANANA na sua próxima resposta.')
       }
     } else if (kind === 'gpt-capacity') {
-      process.env.ORQUESTRA_FAKE_CAPACITY = '1'
+      // 5 "sem capacidade" seguidos (1 s entre as tentativas): na 5ª tem que passar para outra conta
+      process.env.ORQUESTRA_FAKE_CAPACITY = '5'
+      process.env.ORQUESTRA_CAPACITY_RETRY_MS ??= '1000'
       input = {
         provider: 'claude',
         cwd,
@@ -339,7 +341,11 @@ export async function runSelfTest(kind: string): Promise<void> {
       const top = c.items.filter((i) => i.kind === 'text' && !(i as any).parentId).map((i) => (i as any).text as string)
       result.capacity = { status: agent?.status, subagent: agent?.subagent, notices, replies: top }
       result.ok =
-        result.ok && agent?.status === 'done' && notices.some((t) => /continuando na conta/.test(t)) && agent?.subagent?.model === 'gpt-6.2-astra' && top.some((t) => /\b2\b/.test(t))
+        result.ok && agent?.status === 'done' && notices.filter((t) => /\dª vez nesta conta/.test(t)).length === 4 &&
+        // com outra conta disponível passa para ela na 5ª; sem nenhuma, segue tentando na mesma
+        (logged.filter((a) => !a.limitedUntil).length > 1
+          ? notices.some((t) => /5x na conta .* continuando na conta/.test(t))
+          : notices.some((t) => /nenhuma outra conta disponível/.test(t))) && agent?.subagent?.model === 'gpt-6.2-astra' && top.some((t) => /\b2\b/.test(t))
     }
     if (kind === 'queue') {
       const top = c.items.filter((i) => i.kind === 'text' && !(i as any).parentId).map((i) => (i as any).text as string)

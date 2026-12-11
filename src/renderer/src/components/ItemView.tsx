@@ -159,7 +159,7 @@ function SubagentBadge({ t }: { t: ToolItem }): React.JSX.Element | null {
   if (s.provider === 'claude') return <Badge color="claude">Claude{s.model ? ` · ${s.model}` : ''}</Badge>
   return (
     <Badge color="gpt">
-      {s.model ?? 'GPT'}
+      {s.model ? s.model.replace(/^gpt-/, '') : 'GPT'}
       {s.effort ? ` · ${effortName(s.effort)}` : ''}
       {s.accountLabel ? ` · ${s.accountLabel}` : ''}
     </Badge>
@@ -222,16 +222,19 @@ const ToolCard = memo(function ToolCard({ t, kids }: { t: ToolItem; kids: Item[]
   }
 
   return (
-    <div className={`my-1.5 rounded-lg border ${t.subagent?.provider === 'codex' ? 'border-gpt/40' : 'border-claude/40'} bg-panel`}>
-      <button className="flex w-full items-center gap-2 px-3 py-1.5 text-left" onClick={() => setOpen(!expanded)}>
-        <StatusIcon status={status} />
-        <span className="shrink-0 text-[12.5px] font-medium">{toolLabel(t.name)}</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-muted">{t.title}</span>
+    <div className={`my-1 rounded-md border ${t.subagent?.provider === 'codex' ? 'border-gpt/30' : 'border-claude/30'} bg-panel`}>
+      <button className="group flex w-full items-center gap-1.5 px-2.5 py-1 text-left text-[12px]" onClick={() => setOpen(!expanded)}>
+        <span className="flex w-3 shrink-0 justify-center text-[11px]">
+          <StatusIcon status={status} />
+        </span>
+        <span className="shrink-0 font-medium">{toolLabel(t.name)}</span>
+        <span className="min-w-0 flex-1 truncate text-muted">{t.title}</span>
         <SubagentBadge t={t} />
-        {bgRunning && <Badge color="claude">segundo plano</Badge>}
-        {kids.length > 0 && <span className="text-[11px] text-faint">{kids.filter((c) => c.kind === 'tool').length} ações</span>}
-        {elapsed != null && <span className="text-[11px] tabular-nums text-faint">{fmtElapsed(elapsed)}</span>}
-        <span className="text-faint">{expanded ? '▾' : '▸'}</span>
+        {bgRunning && <Badge color="claude">2º plano</Badge>}
+        <span className="shrink-0 text-[11px] tabular-nums text-faint">
+          {[kids.length > 0 ? `${kids.filter((c) => c.kind === 'tool').length} ações` : null, elapsed != null ? fmtElapsed(elapsed) : null].filter(Boolean).join(' · ')}
+        </span>
+        <span className="shrink-0 text-faint opacity-60 group-hover:opacity-100">{expanded ? '▾' : '▸'}</span>
       </button>
       {expanded && (
         <div className="space-y-2 border-t border-line px-3 py-2">

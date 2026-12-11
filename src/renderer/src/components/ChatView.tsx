@@ -98,7 +98,7 @@ export default function ChatView(): React.JSX.Element {
           )}
         </div>
       </div>
-      <Composer meta={current} busy={isBusy} />
+      <Composer meta={current} busy={isBusy} bgTaskIds={bgRunning.map((t) => t.id)} />
     </div>
   )
 }
@@ -137,7 +137,7 @@ function Header({ meta }: { meta: ConversationMeta }): React.JSX.Element {
   )
 }
 
-function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): React.JSX.Element {
+function Composer({ meta, busy, bgTaskIds }: { meta: ConversationMeta; busy: boolean; bgTaskIds: string[] }): React.JSX.Element {
   const { settings, accounts, codexModels, claudeUsage } = useStore()
   const claudeModels = claudeUsage?.models ?? []
   const shownModel = effectiveClaudeModel(meta.model, claudeUsage?.recommendedModel ?? null, claudeModels)
@@ -258,7 +258,7 @@ function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): Re
                 />
                 <OptionPicker
                   value={meta.model ?? ''}
-                  options={codexModelOptions(codexModels)}
+                  options={codexModelOptions(codexModels, meta.model)}
                   onChange={(v) => update({ model: v || null })}
                   title="Modelo"
                   placement="up"
@@ -284,9 +284,17 @@ function Composer({ meta, busy }: { meta: ConversationMeta; busy: boolean }): Re
             )}
             <div className="flex-1" />
             <ContextSize meta={meta} />
-            {busy && (
-              <Button variant="danger" onClick={() => void window.api.stop(meta.id)}>
-                ■ Parar
+            {(busy || bgTaskIds.length > 0) && (
+              <Button
+                variant="danger"
+                title={busy ? 'Para a resposta e os subagentes' : bgTaskIds.length === 1 ? 'Para o subagente em segundo plano' : `Para os ${bgTaskIds.length} subagentes em segundo plano`}
+                onClick={() => {
+                  // chat respondendo: para a resposta (e os subagentes junto); só segundo plano: para cada tarefa
+                  if (busy) void window.api.stop(meta.id)
+                  for (const id of bgTaskIds) void window.api.stopTask(meta.id, id)
+                }}
+              >
+                ■ Parar{!busy && bgTaskIds.length > 0 ? ` (${bgTaskIds.length})` : ''}
               </Button>
             )}
             <Button variant="primary" onClick={send} disabled={!text.trim() && !att.items.length}>

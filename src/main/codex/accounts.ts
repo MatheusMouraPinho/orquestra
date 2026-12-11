@@ -35,6 +35,8 @@ interface StoredAccount {
    * Só um login por e-mail fica ativo; o botão de alternar troca qual.
    */
   standby?: boolean
+  /** Pausada pelo usuário: fora da troca automática e dos subagentes até retomar. */
+  paused?: boolean
   /** Criada pelo "Adicionar" e ainda sem login concluído: some se o login não terminar. */
   draft?: boolean
   /** Login em andamento do outro plano deste e-mail (o card fica escondido dentro do card do e-mail). */
@@ -192,6 +194,7 @@ function toInfo(a: StoredAccount): CodexAccountInfo {
     workspaceName: a.workspaceName ?? null,
     loginPending: activeLogin?.accountId === a.id,
     standby: !!a.standby,
+    paused: !!a.paused,
     pairFor: a.pairFor ?? null,
     planType: a.planType,
     loggedIn: a.loggedIn,
@@ -283,9 +286,27 @@ export function setLimited(id: string, until: number | null): void {
   save()
 }
 
+export function setPaused(id: string, paused: boolean): void {
+  stored(id).paused = paused || undefined
+  save()
+}
+
+/** Login da conta caiu (token revogado/expirado): precisa entrar de novo. */
+export function isAuthError(msg: string | null | undefined): boolean {
+  return !!msg && /refresh token (was|has been|is) (revoked|expired|reused|invalid)|sign in again|log ?in again|not logged in|401 unauthorized/i.test(msg)
+}
+
+/** Conta com o login revogado: fica como "sem login" (fora dos subagentes e da troca automática) até entrar de novo. */
+export function markAuthFailed(id: string, msg: string): void {
+  const a = stored(id)
+  a.loggedIn = false
+  a.lastError = `O login desta conta caiu (${msg.replace(/^account\/read:\s*/, '')}). Clique em "Fazer login" para entrar de novo.`
+  save()
+}
+
 export function isAvailable(id: string): boolean {
   const a = load().find((x) => x.id === id)
-  if (!a || !a.loggedIn || a.standby) return false
+  if (!a || !a.loggedIn || a.standby || a.paused) return false
   return !(a.limitedUntil && a.limitedUntil > Date.now())
 }
 
@@ -541,6 +562,7 @@ function mergeRateLimits(id: string, snap: RateLimitSnapshot | null | undefined)
   if (snap.planType) a.planType = snap.planType
   // Se uma janela zerou depois do reset, libera a conta
   if (a.limitedUntil && a.limitedUntil <= Date.now()) a.limitedUntil = null
+  markIfExhausted(a)
   save()
 }
 
@@ -565,9 +587,11 @@ export async function refreshAccount(id: string): Promise<CodexAccountInfo> {
         const snap = rl.rateLimitsByLimitId?.['codex'] ?? rl.rateLimits
         a.primary = toWindow(snap?.primary)
         a.secondary = toWindow(snap?.secondary)
+        if (a.limitedUntil && a.limitedUntil <= Date.now()) a.limitedUntil = null
         if (rl.ordinaryUsageAllowed === false && !a.limitedUntil) {
           a.limitedUntil = resetTimeFrom(a) ?? Date.now() + 60 * 60_000
         }
+        markIfExhausted(a)
       } catch {
         /* limites indisponíveis */
       }
@@ -578,6 +602,11 @@ export async function refreshAccount(id: string): Promise<CodexAccountInfo> {
       : null
   } catch (e) {
     a.lastError = (e as Error).message
+    // login revogado: antes a conta seguia "logada" e com os limites velhos, e os subagentes caíam nela
+    if (isAuthError(a.lastError)) {
+      a.loggedIn = false
+      a.lastError = `O login desta conta caiu (${a.lastError.replace(/^account\/read:\s*/, '')}). Clique em "Fazer login" para entrar de novo.`
+    }
   }
   save()
   return toInfo(a)
@@ -589,6 +618,19 @@ export function resetTimeFrom(a: { primary: RateWindow | null; secondary: RateWi
     .filter((w): w is RateWindow => !!w && w.usedPercent >= 99 && !!w.resetsAt)
     .map((w) => w.resetsAt!)
   return times.length ? Math.max(...times) : null
+}
+
+/**
+ * Janela de uso esgotada (100%) com horário de reset: a conta fica no limite até lá, mesmo sem um
+ * erro de limite ainda (antes só o tooltip da barra mostrava quando voltava, e os subagentes ainda
+ * mandavam trabalho para ela).
+ */
+function markIfExhausted(a: StoredAccount): void {
+  if (a.limitedUntil) return
+  const until = [a.primary, a.secondary]
+    .filter((w): w is RateWindow => !!w && w.usedPercent >= 100 && !!w.resetsAt && w.resetsAt > Date.now())
+    .map((w) => w.resetsAt!)
+  if (until.length) a.limitedUntil = Math.max(...until)
 }
 
 /** Marca a conta como limitada até o próximo reset conhecido. */
@@ -637,7 +679,8 @@ export async function listCodexModels(): Promise<CodexModelInfo[]> {
       efforts: m.supportedReasoningEfforts.map((e) => e.reasoningEffort),
       defaultEffort: m.defaultReasoningEffort ?? null,
       isDefault: m.isDefault,
-      priority: (m.serviceTiers ?? []).some((t) => t.id === 'priority')
+      priority: (m.serviceTiers ?? []).some((t) => t.id === 'priority'),
+      obsolete: !!m.upgrade || /\b(previous generation|legacy)\b/i.test(m.description ?? '')
     }))
   modelsCache = { at: Date.now(), models }
   return models

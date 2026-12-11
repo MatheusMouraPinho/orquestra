@@ -178,6 +178,8 @@ export interface CodexAccountInfo {
   loginPending: boolean
   /** Outro plano do mesmo e-mail, guardado (fora de uso) até você alternar para ele. */
   standby: boolean
+  /** Pausada pelo usuário: fora da troca automática e dos subagentes até retomar. */
+  paused: boolean
   /** Login do outro plano deste e-mail em andamento (aparece dentro do card do e-mail). */
   pairFor: string | null
   planType: string | null
@@ -231,6 +233,8 @@ export interface CodexModelInfo {
   isDefault: boolean
   /** Aceita a fila prioritária da OpenAI (service tier "priority"). */
   priority: boolean
+  /** Geração anterior / legado (o catálogo indica um modelo novo no lugar): fora das listas de escolha. */
+  obsolete: boolean
 }
 
 // ---------------------------------------------------------------- Permissões
@@ -282,6 +286,8 @@ export interface AppSettings {
   extraWritableRoots: string[]
   /** Subagente GPT sem capacidade na OpenAI: continua no outro modelo liberado (desligado = espera e tenta o mesmo). */
   gptCapacitySwitch: boolean
+  /** Subagente GPT sem capacidade 5x seguidas na mesma conta (1 min entre as tentativas): continua em outra conta com o histórico. */
+  gptCapacityAccountSwitch: boolean
   /** Modo Rápido do Codex ("Fast", service_tier = priority): 1,5–2x mais rápido, maior consumo. Desligado por padrão. */
   gptPriority: boolean
 }
@@ -360,6 +366,8 @@ export interface OrquestraApi {
   moveAccount(id: string, dir: -1 | 1): Promise<void>
   refreshAccount(id: string): Promise<CodexAccountInfo>
   setAccountLimited(id: string, limited: boolean): Promise<void>
+  /** Pausa (ou retoma) a conta: sem uso até retomar. */
+  setAccountPaused(id: string, paused: boolean): Promise<void>
   /** Nome exibido da conta (vazio = o e-mail sem o domínio). */
   renameAccount(id: string, name: string): Promise<void>
   onAccountsChanged(cb: (accounts: CodexAccountInfo[]) => void): () => void

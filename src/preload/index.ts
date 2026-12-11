@@ -36,6 +36,7 @@ const api: OrquestraApi = {
   moveAccount: (id, dir) => ipcRenderer.invoke('acc:move', id, dir),
   refreshAccount: (id) => ipcRenderer.invoke('acc:refresh', id),
   setAccountLimited: (id, limited) => ipcRenderer.invoke('acc:limited', id, limited),
+  setAccountPaused: (id, paused) => ipcRenderer.invoke('acc:paused', id, paused),
   renameAccount: (id, name) => ipcRenderer.invoke('acc:rename', id, name),
   onAccountsChanged: (cb) => on('accounts:changed', cb),
   refreshAllAccounts: () => ipcRenderer.invoke('acc:refreshAll'),

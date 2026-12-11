@@ -92,6 +92,7 @@ export function registerIpc(): void {
   handle('acc:limited', (id: string, limited: boolean) =>
     accounts.setLimited(id, limited ? Date.now() + 60 * 60_000 : null)
   )
+  handle('acc:paused', (id: string, paused: boolean) => accounts.setPaused(id, !!paused))
   handle('acc:models', () => accounts.listCodexModels())
   handle('acc:refreshAll', () => accounts.refreshAll())
 

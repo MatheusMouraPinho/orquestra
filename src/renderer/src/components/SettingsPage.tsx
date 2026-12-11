@@ -116,8 +116,14 @@ export default function SettingsPage(): React.JSX.Element {
               <Toggle checked={draft.gptPriority} color="gpt" onChange={(v) => set('gptPriority', v)} />
             </SettingRow>
             <SettingRow
+              title="Trocar de conta sem capacidade"
+              description="Tenta de novo na mesma conta a cada 1 min; na 5ª vez sem capacidade, continua na próxima conta com o que já foi feito. Não vale com conta fixa. Com 30 vezes no total, o subagente para."
+            >
+              <Toggle checked={draft.gptCapacityAccountSwitch} color="gpt" onChange={(v) => set('gptCapacityAccountSwitch', v)} />
+            </SettingRow>
+            <SettingRow
               title="Trocar de modelo sem capacidade"
-              description="Continua no outro modelo liberado. Desligado: tenta o mesmo de novo em 1 min (até 5)."
+              description="Continua no outro modelo liberado. Desligado: tenta o mesmo de novo a cada 1 min."
             >
               <Toggle checked={draft.gptCapacitySwitch} color="gpt" onChange={(v) => set('gptCapacitySwitch', v)} />
             </SettingRow>

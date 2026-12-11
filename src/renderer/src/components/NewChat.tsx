@@ -156,7 +156,7 @@ export default function NewChat(): React.JSX.Element {
                 <Field label="Modelo">
                   <OptionPicker
                   value={gptModel}
-                  options={codexModelOptions(codexModels)}
+                  options={codexModelOptions(codexModels, gptModel)}
                   onChange={setGptModel}
                   label={gptModel ? undefined : 'Carregando…'}
                   visibleCount={MODELS_SHOWN}

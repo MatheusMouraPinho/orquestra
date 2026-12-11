@@ -65,6 +65,22 @@ export function fmtTime(ms: number): string {
   return new Date(ms).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
+/** Horário curto de volta: "14:30" hoje, "qui 14:30" nos próximos dias, "18/12 14:30" depois. */
+export function fmtUntil(ms: number): string {
+  const d = new Date(ms)
+  const hm = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000)
+  if (days <= 0) return hm
+  if (days < 7) return `${d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '')} ${hm}`
+  return `${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} ${hm}`
+}
+
+/** Quando volta uma janela de uso esgotada (99%+), se houver. */
+export function exhaustedUntil(...ws: ({ usedPercent: number; resetsAt: number | null } | null | undefined)[]): number | null {
+  const t = ws.filter((w) => !!w && w.usedPercent >= 99 && !!w.resetsAt && w.resetsAt > Date.now()).map((w) => w!.resetsAt!)
+  return t.length ? Math.max(...t) : null
+}
+
 export function fmtTokens(n: number | null | undefined): string {
   if (n == null) return '—'
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
