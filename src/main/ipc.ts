@@ -81,7 +81,9 @@ export function registerIpc(): void {
   // ---------------------------------------------------------- contas Codex
   handle('acc:list', () => accounts.listAccounts())
   handle('acc:add', (pairFor?: string | null) => accounts.addAccount(pairFor))
-  handle('acc:login', (id: string) => accounts.loginAccount(id))
+  handle('acc:login', (id: string, kind?: 'business' | 'personal' | null) =>
+    accounts.loginAccount(id, kind === 'business' || kind === 'personal' ? kind : null)
+  )
   handle('acc:cancelLogin', (id: string) => accounts.cancelLogin(id))
   handle('acc:switch', (id: string) => accounts.switchAccount(id))
   handle('acc:logout', (id: string) => accounts.logoutAccount(id))

@@ -357,7 +357,8 @@ export interface OrquestraApi {
   listAccounts(): Promise<CodexAccountInfo[]>
   /** Nova conta (rascunho até o login). pairFor = e-mail cujo outro plano (Business ↔ pessoal) vai entrar nela. */
   addAccount(pairFor?: string | null): Promise<CodexAccountInfo>
-  loginAccount(id: string): Promise<void>
+  /** kind = 'business': o login entra direto no workspace Business já conhecido. */
+  loginAccount(id: string, kind?: 'business' | 'personal' | null): Promise<void>
   cancelLogin(id: string): Promise<void>
   /** Alterna o e-mail para este plano (Business ↔ pessoal). */
   switchAccount(id: string): Promise<void>

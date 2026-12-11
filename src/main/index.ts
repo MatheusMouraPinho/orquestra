@@ -10,6 +10,7 @@ import { cleanupAccountFolders, refreshAll, rewriteAccountConfigs, stopAllHosts 
 import { runSelfTest } from './selftest'
 import { refreshClaudeUsage } from './claude/usage'
 import { onRuntimeChange, refreshRuntime, updateDownloaded } from './runtime'
+import { DEMO } from './demo'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 
@@ -97,6 +98,8 @@ app.whenReady().then(() => {
     return
   }
   createWindow()
+  // demonstração: só os dados de exemplo (nada de login, limites ou atualização de verdade)
+  if (DEMO) return
   // Atualiza status/limites das contas (Codex e Claude) em segundo plano
   const refreshLimits = (): void => {
     void refreshAll()

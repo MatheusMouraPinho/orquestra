@@ -86,6 +86,26 @@ export function capacityHot(model: string): Set<string> {
   return out
 }
 
+// ------------------------------------------------------------------ modelo fora do plano da conta
+
+/** "The 'x' model is not supported when using Codex with a ChatGPT account": o plano da conta (ex.: free) não tem o modelo. */
+export function isUnsupportedModelError(msg: string | null | undefined): boolean {
+  return !!msg && /model is not supported|not supported when using Codex|does not have access to model/i.test(msg)
+}
+
+const unsupported = new Set<string>()
+
+export function markUnsupported(accountId: string, model: string): void {
+  unsupported.add(`${accountId}|${model}`)
+}
+
+/** Contas que já recusaram este modelo (até o app reabrir; o plano da conta pode mudar). */
+export function unsupportedFor(model: string): Set<string> {
+  const out = new Set<string>()
+  for (const k of unsupported) if (k.endsWith(`|${model}`)) out.add(k.slice(0, k.length - model.length - 1))
+  return out
+}
+
 export function noAccountMessage(preferred: string | null | undefined): string {
   const accs = listAccounts()
   if (!accs.length) return 'Nenhuma conta Codex cadastrada. Adicione uma em "Contas".'

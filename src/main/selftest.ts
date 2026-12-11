@@ -7,7 +7,7 @@ import type { ClaudePermissionMode, Conversation, ConversationMeta, NewConversat
 import { createConversation, flushAll, getConversation } from './store/conversations'
 import { emit } from './bus'
 import { getSession, onMetaChanged } from './sessions'
-import { listAccounts, refreshAll, setLimited, switchAccount } from './codex/accounts'
+import { addAccount, businessWorkspaceId, listAccounts, loginAccount, refreshAll, selftestLogin, setLimited, switchAccount } from './codex/accounts'
 import { refreshClaudeUsage } from './claude/usage'
 import { writeBuggyProject } from './selftestProject'
 import { ClaudeSession } from './claude/claudeSession'
@@ -40,6 +40,7 @@ const SUB_OFF: SubagentConfig = { enabled: false, preset: 'gpt', gptModels: [], 
  *  background subagente Claude em segundo plano: o card acompanha e o Claude responde sozinho quando ele termina
  *  image-claude / image-codex  print anexado (quadrado vermelho): o modelo tem que dizer a cor
  *  gpt-capacity  subagente GPT com 5 "sem capacidade" fingidos: tenta 4x na conta e na 5ª termina em outra, mesmo modelo
+ *  login-business  link de login do "Login Business" preso ao workspace Business das contas (e o Pessoal sem prender); não abre o navegador
  *  queue      mensagem mandada no meio de um sleep: fica "na fila", "Enviar agora" interrompe e ela vira "entregue"
  */
 export async function runSelfTest(kind: string): Promise<void> {
@@ -70,6 +71,42 @@ export async function runSelfTest(kind: string): Promise<void> {
       })
       result.migrate = { from: a.label, to: b.label, t1: [r1.threadId, r1.finalText, r1.threadPath], t2: [r2.threadId, r2.finalText, r2.threadPath], status: [r1.status, r2.status] }
       result.ok = r2.threadId !== r1.threadId && /abacaxi/i.test(r2.finalText) && !!r2.threadPath?.includes(b.id)
+      throw Object.assign(new Error('fim'), { done: true })
+    }
+    if (kind === 'login-business') {
+      process.env.ORQUESTRA_SELFTEST_LOGIN_URL = '1'
+      const ws = businessWorkspaceId()
+      const tryLogin = async (k: 'business' | 'personal') => {
+        selftestLogin.url = selftestLogin.config = null
+        const draft = addAccount(null)
+        const err = await loginAccount(draft.id, k).then(() => null, (e: Error) => e.message)
+        const url = selftestLogin.url ? new URL(selftestLogin.url) : null
+        return {
+          err,
+          host: url?.host ?? null,
+          allowedWorkspace: url?.searchParams.get('allowed_workspace_id') ?? null,
+          forcedInConfig: /forced_chatgpt_workspace_id\s*=\s*"([^"]+)"/.exec(selftestLogin.config ?? '')?.[1] ?? null,
+          draftRemoved: !listAccounts().some((a) => a.id === draft.id)
+        }
+      }
+      const business = await tryLogin('business')
+      const personal = await tryLogin('personal')
+      const mask = (s: string | null): string | null => (s ? s.slice(0, 8) + '…' : s)
+      result.login = {
+        businessWorkspace: mask(ws),
+        business: { ...business, allowedWorkspace: mask(business.allowedWorkspace), forcedInConfig: mask(business.forcedInConfig) },
+        personal: { ...personal, allowedWorkspace: mask(personal.allowedWorkspace), forcedInConfig: mask(personal.forcedInConfig) }
+      }
+      result.ok =
+        !!ws &&
+        business.host === 'auth.openai.com' &&
+        business.allowedWorkspace === ws &&
+        business.forcedInConfig === ws &&
+        business.draftRemoved &&
+        personal.host === 'auth.openai.com' &&
+        personal.allowedWorkspace === null &&
+        personal.forcedInConfig === null &&
+        personal.draftRemoved
       throw Object.assign(new Error('fim'), { done: true })
     }
     if (kind === 'gpt-fast') {
@@ -340,8 +377,13 @@ export async function runSelfTest(kind: string): Promise<void> {
       const notices = c.items.filter((i) => i.kind === 'notice' && (i as any).parentId === agent?.id).map((i) => (i as any).text as string)
       const top = c.items.filter((i) => i.kind === 'text' && !(i as any).parentId).map((i) => (i as any).text as string)
       result.capacity = { status: agent?.status, subagent: agent?.subagent, notices, replies: top }
+      // avisos depois da última conta pulada por não ter o modelo no plano (ex.: conta free)
+      const skip = notices.map((t) => /não tem o .* no plano/.test(t)).lastIndexOf(true)
+      const counted = notices.slice(skip + 1).filter((t) => /\dª vez nesta conta/.test(t))
       result.ok =
-        result.ok && agent?.status === 'done' && notices.filter((t) => /\dª vez nesta conta/.test(t)).length === 4 &&
+        result.ok && agent?.status === 'done' && counted.length === 4 &&
+        // a contagem é por conta: 1ª..4ª seguidas (pular uma conta sem o modelo no plano recomeça do zero)
+        counted.every((t, i) => t.includes(`${i + 1}ª vez`)) &&
         // com outra conta disponível passa para ela na 5ª; sem nenhuma, segue tentando na mesma
         (logged.filter((a) => !a.limitedUntil).length > 1
           ? notices.some((t) => /5x na conta .* continuando na conta/.test(t))

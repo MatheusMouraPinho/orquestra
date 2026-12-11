@@ -89,7 +89,7 @@ function taskStats(task: BgTask, now: number, tokens = true): string {
   const running = task.status === 'running'
   const elapsed = (task.endedAt ?? (running ? now : task.startedAt)) - task.startedAt
   return [
-    task.toolUses != null ? `${task.toolUses} ações` : null,
+    task.toolUses != null ? plural(task.toolUses, 'ação', 'ações') : null,
     tokens && task.tokens != null ? `${fmtTokens(task.tokens)} tokens` : null,
     fmtElapsed(task.durationMs && !running ? task.durationMs : elapsed)
   ]
@@ -232,7 +232,7 @@ const ToolCard = memo(function ToolCard({ t, kids }: { t: ToolItem; kids: Item[]
         <SubagentBadge t={t} />
         {bgRunning && <Badge color="claude">2º plano</Badge>}
         <span className="shrink-0 text-[11px] tabular-nums text-faint">
-          {[kids.length > 0 ? `${kids.filter((c) => c.kind === 'tool').length} ações` : null, elapsed != null ? fmtElapsed(elapsed) : null].filter(Boolean).join(' · ')}
+          {[kids.length > 0 ? plural(kids.filter((c) => c.kind === 'tool').length, 'ação', 'ações') : null, elapsed != null ? fmtElapsed(elapsed) : null].filter(Boolean).join(' · ')}
         </span>
         <span className="shrink-0 text-faint opacity-60 group-hover:opacity-100">{expanded ? '▾' : '▸'}</span>
       </button>
@@ -388,6 +388,9 @@ const NoticeRun = memo(
   },
   (a, b) => sameItems(a.items, b.items)
 )
+
+/** "1 ação" / "3 ações". */
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
 
 /** Tipo de ação para o resumo do grupo ("4 leituras · 2 comandos"). */
 const KINDS: [test: RegExp, one: string, many: string][] = [

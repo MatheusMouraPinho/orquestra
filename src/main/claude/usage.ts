@@ -8,6 +8,7 @@ import type { ClaudeModelInfo, ClaudeUsageInfo, RateWindow } from '../../shared/
 import { dataDir } from '../paths'
 import { runtimePath, runtimeReady } from '../runtime'
 import { readJson } from '../json'
+import { DEMO, demoClaudeUsage } from '../demo'
 
 const execFileAsync = promisify(execFile)
 
@@ -87,6 +88,8 @@ function publish(): void {
 }
 
 export function getClaudeUsage(): ClaudeUsageInfo {
+  const demo = demoClaudeUsage()
+  if (demo) return { ...state, ...demo, authChecked: true }
   return state
 }
 
@@ -150,6 +153,7 @@ let inflight: Promise<ClaudeUsageInfo> | null = null
  * Usa um método experimental do SDK — se ele mudar/sumir, ficam só os rate_limit_event.
  */
 export function refreshClaudeUsage(): Promise<ClaudeUsageInfo> {
+  if (DEMO) return Promise.resolve(getClaudeUsage())
   if (inflight) return inflight
   inflight = (async () => {
     const auth = await claudeAuthStatus()

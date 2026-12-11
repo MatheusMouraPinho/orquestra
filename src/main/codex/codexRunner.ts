@@ -388,8 +388,12 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
         if (o.signal?.aborted) onAbort()
         // diagnóstico (autoteste): finge "sem capacidade" nos primeiros N turnos deste processo (ORQUESTRA_FAKE_CAPACITY=N)
         if (process.env.ORQUESTRA_FAKE_CAPACITY && o.abortOnCapacity && fakedCapacity < (Number(process.env.ORQUESTRA_FAKE_CAPACITY) || 1)) {
-          fakedCapacity++
-          setTimeout(() => retrying('Selected model is at capacity. Please try a different model.', 330), 2000)
+          // só conta se o turno ainda estiver rodando (um erro real antes disso, ex.: modelo fora do plano, não gasta a vez)
+          setTimeout(() => {
+            if (finished) return
+            fakedCapacity++
+            retrying('Selected model is at capacity. Please try a different model.', 330)
+          }, 2000)
         }
       })
       .catch((e) => {

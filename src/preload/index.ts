@@ -28,7 +28,7 @@ const api: OrquestraApi = {
 
   listAccounts: () => ipcRenderer.invoke('acc:list'),
   addAccount: (pairFor) => ipcRenderer.invoke('acc:add', pairFor),
-  loginAccount: (id) => ipcRenderer.invoke('acc:login', id),
+  loginAccount: (id, kind) => ipcRenderer.invoke('acc:login', id, kind),
   cancelLogin: (id) => ipcRenderer.invoke('acc:cancelLogin', id),
   switchAccount: (id) => ipcRenderer.invoke('acc:switch', id),
   logoutAccount: (id) => ipcRenderer.invoke('acc:logout', id),

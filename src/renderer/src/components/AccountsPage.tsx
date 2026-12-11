@@ -7,6 +7,23 @@ import RuntimeBanner from './Runtime'
 
 // ------------------------------------------------------------------ peças
 
+/**
+ * Login no outro plano deste e-mail (Business ↔ Pessoal). O Business entra direto no workspace da
+ * empresa (a tela da OpenAI às vezes entra no pessoal mesmo escolhendo o Business) e, dando certo,
+ * vira o plano em uso. Devolve um aviso quando o login não saiu como esperado.
+ */
+export async function loginOtherPlan(email: string, target: 'business' | 'personal'): Promise<string | null> {
+  const api = window.api
+  const id = (await api.addAccount(email)).id
+  await api.loginAccount(id, target) // se não terminar, essa conta nova some sozinha
+  const now = (await api.listAccounts()).find((x) => x.id === id)
+  if (now?.email && now.email !== email) return `Entrou com ${now.email}, que ficou como uma conta separada.`
+  if (now && (isPersonalPlan(now.planType) ? 'personal' : 'business') !== target)
+    return 'O navegador entrou no mesmo tipo de conta. Tente de novo escolhendo o outro espaço de trabalho.'
+  if (now?.standby) await api.switchAccount(now.id)
+  return null
+}
+
 /** Nome da conta: clique no lápis para trocar (vazio = volta ao e-mail). */
 function AccountName({ a }: { a: CodexAccountInfo }): React.JSX.Element {
   const [editing, setEditing] = useState(false)
@@ -284,18 +301,13 @@ function CodexCard({ a, all, first, last }: { a: CodexAccountInfo; all: CodexAcc
       ? `${otherName}${alt.planType && other === 'personal' ? ` (${planLabel(alt.planType)})` : ''} guardada · ${shortUsage(alt)}`
       : `Sem login ${otherName} neste e-mail`
   const radioHint = (o: CodexAccountInfo | undefined, name: string): string | null =>
-    !o ? null : o.id === a.id ? name : `Alternar para ${name}${isPersonalPlan(o.planType) ? ` (${planLabel(o.planType)})` : ''}`
+    !o ? (a.email && !pending ? `Entrar no ${name} de ${a.email}` : null) : o.id === a.id ? name : `Alternar para ${name}${isPersonalPlan(o.planType) ? ` (${planLabel(o.planType)})` : ''}`
 
   /** Login no outro tipo de conta deste e-mail (fica guardado e aparece na escolha acima). */
   const loginOther = (target: Kind): Promise<void> =>
     run('plan', async () => {
       setNote(null)
-      const id = (await api.addAccount(a.email)).id
-      await api.loginAccount(id) // se não terminar, essa conta nova some sozinha
-      const now = (await api.listAccounts()).find((x) => x.id === id)
-      if (now?.email && now.email !== a.email) setNote(`Entrou com ${now.email}, que ficou como uma conta separada.`)
-      else if (now && kindOf(now.planType) !== target)
-        setNote('O navegador entrou no mesmo tipo de conta. Tente de novo escolhendo o outro espaço de trabalho.')
+      if (a.email) setNote(await loginOtherPlan(a.email, target))
     })
 
   const status = a.loginPending ? (
@@ -365,7 +377,8 @@ function CodexCard({ a, all, first, last }: { a: CodexAccountInfo; all: CodexAcc
                       ? undefined
                       : (k) => {
                           const target = k === 'business' ? biz : pers
-                          if (target && target.id !== a.id) void run('switch', () => api.switchAccount(target.id))
+                          if (!target) void loginOther(k)
+                          else if (target.id !== a.id) void run('switch', () => api.switchAccount(target.id))
                         }
                   }
                 />
@@ -373,8 +386,10 @@ function CodexCard({ a, all, first, last }: { a: CodexAccountInfo; all: CodexAcc
               {pending && (
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-muted">
                   <span className="min-w-0 flex-1">
-                    No navegador, entre com {a.email} e escolha o espaço {kind === 'business' ? 'pessoal (Personal)' : 'da empresa'}. Se a página ficar
-                    carregando, cancele e tente de novo.
+                    {kind === 'business'
+                      ? `No navegador, entre com ${a.email} e escolha o espaço pessoal (Personal).`
+                      : `No navegador, entre com ${a.email}: o espaço da empresa já vem escolhido.`}{' '}
+                    Se a página ficar carregando, cancele e tente de novo.
                   </span>
                   <Button onClick={() => void api.cancelLogin(pending.id)}>Cancelar</Button>
                 </div>

@@ -1,15 +1,16 @@
 import { shell } from 'electron'
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readJson } from '../json'
 import { randomUUID } from 'node:crypto'
 import type { CodexAccountInfo, CodexModelInfo, RateWindow } from '../../shared/types'
 import { accountsDir, accountsFile } from '../paths'
 import { runtimePath, runtimeReady } from '../runtime'
-import { planLabel, shortEmail } from '../../shared/names'
+import { isPersonalPlan, planLabel, shortEmail } from '../../shared/names'
 import { getSettings } from '../settings'
 import { emitAccounts } from '../bus'
 import { AppServerClient } from './appServerClient'
+import { DEMO } from '../demo'
 import { writableRootsToml } from './writableRoots'
 import type { GetAccountResponse } from './protocol/v2/GetAccountResponse'
 import type { GetAccountRateLimitsResponse } from './protocol/v2/GetAccountRateLimitsResponse'
@@ -37,6 +38,11 @@ interface StoredAccount {
   standby?: boolean
   /** Pausada pelo usuário: fora da troca automática e dos subagentes até retomar. */
   paused?: boolean
+  /**
+   * Workspace do ChatGPT forçado no login (forced_chatgpt_workspace_id do Codex): o login no navegador
+   * entra direto nele. Usado no "Login Business", porque a tela da OpenAI às vezes entra no pessoal.
+   */
+  forceWorkspace?: string | null
   /** Criada pelo "Adicionar" e ainda sem login concluído: some se o login não terminar. */
   draft?: boolean
   /** Login em andamento do outro plano deste e-mail (o card fica escondido dentro do card do e-mail). */
@@ -162,9 +168,12 @@ function writeAccountConfig(id: string): void {
   const home = accountHome(id)
   mkdirSync(home, { recursive: true })
   const s = getSettings()
+  const force = load().find((x) => x.id === id)?.forceWorkspace
   const toml = [
     '# Gerado pelo Orquestra — cada conta Codex tem a sua pasta (CODEX_HOME).',
     'cli_auth_credentials_store = "file"',
+    // login sempre neste workspace (o Business do e-mail)
+    ...(force && /^[\w-]+$/.test(force) ? [`forced_chatgpt_workspace_id = "${force}"`] : []),
     '',
     '[windows]',
     `sandbox = "${s.windowsSandbox}"`,
@@ -440,6 +449,8 @@ export function stopAllHosts(): void {
 // ------------------------------------------------------------------ login / status
 
 let activeLogin: { accountId: string; loginId: string } | null = null
+/** Autoteste (ORQUESTRA_SELFTEST_LOGIN_URL): o último link de login gerado e o config.toml da conta, sem abrir o navegador. */
+export const selftestLogin: { url: string | null; config: string | null } = { url: null, config: null }
 const loginWaiters = new Map<string, (ok: boolean, err: string | null) => void>()
 
 /** Cancela o login em andamento desta conta (se houver). */
@@ -453,9 +464,47 @@ export async function cancelLogin(id: string, reason = 'Login cancelado.'): Prom
   emitAccounts(listAccounts())
 }
 
-export async function loginAccount(id: string): Promise<void> {
+/**
+ * Workspace Business que as contas logadas já usam (o mais comum), lido do login de cada uma.
+ * É o que o "Login Business" força, para não depender da escolha na tela da OpenAI.
+ */
+export function businessWorkspaceId(): string | null {
+  const count = new Map<string, number>()
+  for (const a of load()) {
+    if (!a.loggedIn || isPersonalPlan(a.planType)) continue
+    try {
+      const auth = readJson<any>(join(accountHome(a.id), 'auth.json'))
+      const ws = auth?.tokens?.account_id
+      if (typeof ws === 'string' && /^[\w-]+$/.test(ws)) count.set(ws, (count.get(ws) ?? 0) + 1)
+    } catch {
+      /* sem arquivo de login */
+    }
+  }
+  return [...count.entries()].sort((x, y) => y[1] - x[1])[0]?.[0] ?? null
+}
+
+/**
+ * kind = 'business': o login entra direto no workspace Business já conhecido (se houver um);
+ * 'personal': sem forçar (o pessoal de cada e-mail é outro workspace).
+ */
+export async function loginAccount(id: string, kind?: 'business' | 'personal' | null): Promise<void> {
   // Só um login por vez (o callback do OAuth usa uma porta local fixa): cancela o anterior
   if (activeLogin) await cancelLogin(activeLogin.accountId, 'Login cancelado (outro login foi iniciado).')
+  if (kind) {
+    const a = stored(id)
+    const ws = kind === 'business' ? businessWorkspaceId() : null
+    if ((a.forceWorkspace ?? null) !== ws) {
+      a.forceWorkspace = ws
+      save()
+      writeAccountConfig(id)
+      // o app-server só lê o config.toml ao abrir: reabre o processo ocioso desta conta
+      const h = hosts.get(id)
+      if (h && h.threads.size === 0) {
+        hosts.delete(id)
+        await h.client.stopAndWait()
+      }
+    }
+  }
   const wasDraft = !!load().find((x) => x.id === id)?.draft
   try {
     await runLogin(id)
@@ -472,6 +521,13 @@ async function runLogin(id: string): Promise<void> {
   if (res.type !== 'chatgpt') throw new Error('Resposta de login inesperada')
   activeLogin = { accountId: id, loginId: res.loginId }
   emitAccounts(listAccounts())
+  if (process.env.ORQUESTRA_SELFTEST_LOGIN_URL) {
+    // autoteste: guarda o link e cancela (a conta rascunho some no loginAccount)
+    selftestLogin.url = res.authUrl
+    selftestLogin.config = readFileSync(join(accountHome(id), 'config.toml'), 'utf8')
+    await cancelLogin(id, 'autoteste')
+    throw new Error('autoteste: login não aberto no navegador')
+  }
   await shell.openExternal(res.authUrl)
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -567,6 +623,7 @@ function mergeRateLimits(id: string, snap: RateLimitSnapshot | null | undefined)
 }
 
 export async function refreshAccount(id: string): Promise<CodexAccountInfo> {
+  if (DEMO) return toInfo(stored(id))
   const a = stored(id)
   try {
     const host = await ensureHost(id)
@@ -651,7 +708,8 @@ let modelsCache: { at: number; models: CodexModelInfo[] } | null = null
 
 export async function listCodexModels(): Promise<CodexModelInfo[]> {
   if (modelsCache && Date.now() - modelsCache.at < 10 * 60_000) return modelsCache.models
-  const acc = load().find((a) => a.loggedIn) ?? load()[0]
+  // demonstração: as contas são de exemplo (sem login), então a lista vem da consulta sem conta
+  const acc = DEMO ? undefined : (load().find((a) => a.loggedIn) ?? load()[0])
   let res: ModelListResponse
   if (acc) {
     const host = await ensureHost(acc.id)

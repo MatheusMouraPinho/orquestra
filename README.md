@@ -5,6 +5,14 @@ O Claude é o cérebro; as contas Codex fazem o trabalho pesado quando você que
 
 > Projeto pessoal e experimental, sem vínculo com a Anthropic ou a OpenAI. Leia os [avisos](#avisos-importantes) antes de usar ou compartilhar.
 
+![Conversa com o Claude dividindo a tarefa entre subagentes GPT e Claude](docs/screenshots/conversa.png)
+
+| Nova conversa | Contas |
+|---|---|
+| ![Nova conversa com subagentes GPT](docs/screenshots/nova-conversa.png) | ![Contas Claude e Codex com o uso de cada uma](docs/screenshots/contas.png) |
+
+<sub>Prints com dados de exemplo.</sub>
+
 ## O que faz
 
 - **Conversa com Claude** pelo Claude Code (Claude Agent SDK): lê, edita e roda comandos na pasta do projeto, com as mesmas permissões do Claude Code (Ask permissions, Accept edits, Plan mode, Auto mode).
@@ -87,6 +95,12 @@ node_modules\electron\dist\electron.exe .
 
 O resultado vai para `selftest-<tipo>.json` na pasta de dados (ou para `ORQUESTRA_SELFTEST_OUT`). `ultracode-real` gasta limite de verdade.
 `runtime` mostra o Claude Code e o Codex encontrados e confere se abrem, sem gastar uso; com `ORQUESTRA_SELFTEST_DOWNLOAD=1` baixa os dois antes (use `ORQUESTRA_DATA` numa pasta de teste).
+`login-business` confere que o "Login Business" prende o login no workspace da empresa, sem abrir o navegador.
+
+### Modo demonstração (prints)
+
+Com `ORQUESTRA_DEMO=1` e `ORQUESTRA_DATA` apontando para uma pasta com dados de exemplo (`accounts.json`, `conversations\`, `demo-claude-usage.json`),
+o app abre sem ler logins nem limites de verdade. `ORQUESTRA_SNAPSHOT=arquivo.png` (com `ORQUESTRA_SNAPSHOT_JS` opcional) salva uma captura da janela.
 
 ## Arquitetura
 

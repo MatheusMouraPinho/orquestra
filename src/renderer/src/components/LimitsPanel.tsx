@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { RateWindow } from '@shared/types'
 import { isPersonalPlan, planOptions, shortEmail, visibleAccounts } from '@shared/names'
 import { useStore } from '../store'
+import { loginOtherPlan } from './AccountsPage'
 import { Icon, KindRadio, Spinner, exhaustedUntil, fmtTime, fmtUntil } from './ui'
 
 function windowShort(w: RateWindow): string {
@@ -158,11 +159,14 @@ export default function LimitsPanel(): React.JSX.Element {
                   <KindRadio
                     size="sm"
                     active={isPersonalPlan(a.planType) ? 'personal' : 'business'}
-                    business={biz ? 'Alternar para Business' : null}
-                    personal={pers ? 'Alternar para Pessoal' : null}
+                    business={biz ? 'Alternar para Business' : a.email ? 'Entrar no Business deste e-mail' : null}
+                    personal={pers ? 'Alternar para Pessoal' : a.email ? 'Entrar no Pessoal deste e-mail' : null}
+                    waiting={accounts.some((x) => x.pairFor === a.email) ? (isPersonalPlan(a.planType) ? 'business' : 'personal') : null}
                     onPick={(k) => {
                       const target = k === 'business' ? biz : pers
                       if (target && target.id !== a.id) void window.api.switchAccount(target.id)
+                      // plano que falta: faz o login dele (o Business entra direto no workspace da empresa)
+                      else if (!target && a.email) void loginOtherPlan(a.email, k).catch(() => undefined)
                     }}
                   />
                 ) : null

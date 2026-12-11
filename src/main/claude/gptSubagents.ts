@@ -8,7 +8,18 @@ import { subagentMode } from '../../shared/subagents'
 import { emit } from '../bus'
 import { getSettings } from '../settings'
 import { accountHome, accountLabel, isAuthError, listAccounts, markAuthFailed, markUsageLimited } from '../codex/accounts'
-import { agentFinished, agentStarted, capacityHot, markCapacity, noAccountMessage, pickAccount, pickAgentAccount } from '../codex/accountPool'
+import {
+  agentFinished,
+  agentStarted,
+  capacityHot,
+  isUnsupportedModelError,
+  markCapacity,
+  markUnsupported,
+  noAccountMessage,
+  pickAccount,
+  pickAgentAccount,
+  unsupportedFor
+} from '../codex/accountPool'
 import { runCodexTurn } from '../codex/codexRunner'
 import { isUsageLimitError } from '../codex/codexSession'
 
@@ -220,9 +231,17 @@ export function createGptServer(ctx: GptServerContext) {
       if (threadId && !threadAccount.has(threadId)) locateThread(threadId)
       const owner = threadId ? (threadAccount.get(threadId) ?? null) : null
       // conta fixa: ela (e a ordem da tela Contas se ela cair); automático: espalha entre as contas
-      const accountId = nextAccount ?? (pinned ? pickAccount(pinned, tried) : pickAgentAccount(owner, tried))
+      // automático: fora as contas cujo plano não tem este modelo (ex.: free)
+      const accountId = nextAccount ?? (pinned ? pickAccount(pinned, tried) : pickAgentAccount(owner, new Set([...tried, ...unsupportedFor(model)])))
       nextAccount = null
-      if (!accountId) return { status: 'failed', text: noAccountMessage(pinned), finalText: '' }
+      if (!accountId) {
+        const refused = unsupportedFor(model).size
+        return {
+          status: 'failed',
+          text: refused && !pinned ? `Nenhuma conta disponível com acesso ao ${model} (${refused} conta(s) não têm esse modelo no plano).` : noAccountMessage(pinned),
+          finalText: ''
+        }
+      }
       tried.add(accountId)
       // thread de outra conta (limite, ou a dele está cheia): leva o histórico junto em vez de recomeçar
       let forkFrom: { threadId: string; path: string } | null = null
@@ -277,7 +296,7 @@ export function createGptServer(ctx: GptServerContext) {
           if (switchAccounts && capacityFails >= CAPACITY_TRIES_PER_ACCOUNT) {
             // outra conta, fugindo das que ficaram sem capacidade neste modelo há pouco; se todas
             // estiverem assim, segue tentando nesta (e na próxima falha procura de novo)
-            const elsewhere = pickAgentAccount(null, new Set([accountId, ...capacityHot(model)]))
+            const elsewhere = pickAgentAccount(null, new Set([accountId, ...capacityHot(model), ...unsupportedFor(model)]))
             if (elsewhere) {
               emit(conversationId, {
                 type: 'item-add',
@@ -335,9 +354,22 @@ export function createGptServer(ctx: GptServerContext) {
           tried.delete(accountId)
           continue
         }
+        if (r.status === 'failed' && !pinned && isUnsupportedModelError(r.errorMessage) && !signal?.aborted) {
+          // o plano desta conta não tem o modelo: lembra e recomeça a tarefa em outra conta
+          markUnsupported(accountId, model)
+          capacityFails = 0 // conta nova: a contagem de "sem capacidade" recomeça
+          emit(conversationId, {
+            type: 'item-add',
+            item: { kind: 'notice', id: randomUUID(), level: 'warn', parentId, text: `A conta "${accountLabel(accountId)}" não tem o ${model} no plano — continuando em outra conta.` }
+          })
+          threadId = args.thread_id ?? null
+          text = args.prompt
+          continue
+        }
         if (r.status === 'failed' && isAuthError(r.errorMessage) && !signal?.aborted) {
           // login da conta caiu: marca como sem login e segue em outra conta com o que já foi feito
           markAuthFailed(accountId, r.errorMessage!)
+          capacityFails = 0
           emit(conversationId, {
             type: 'item-add',
             item: { kind: 'notice', id: randomUUID(), level: 'warn', parentId, text: `O login da conta "${accountLabel(accountId)}" caiu (precisa entrar de novo) — continuando em outra conta.` }
@@ -380,6 +412,7 @@ export function createGptServer(ctx: GptServerContext) {
       } catch (e) {
         if (isAuthError((e as Error).message) && !signal?.aborted) {
           markAuthFailed(accountId, (e as Error).message)
+          capacityFails = 0
           emit(conversationId, {
             type: 'item-add',
             item: { kind: 'notice', id: randomUUID(), level: 'warn', parentId, text: `O login da conta "${accountLabel(accountId)}" caiu (precisa entrar de novo) — continuando em outra conta.` }
