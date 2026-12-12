@@ -290,6 +290,8 @@ export interface AppSettings {
   gptCapacityAccountSwitch: boolean
   /** Modo Rápido do Codex ("Fast", service_tier = priority): 1,5–2x mais rápido, maior consumo. Desligado por padrão. */
   gptPriority: boolean
+  /** Trocas de modelo já feitas nas escolhas salvas ("antigo>novo"): cada uma acontece uma vez só. */
+  modelUpgrades?: string[]
 }
 
 export type RuntimeKind = 'claude' | 'codex'

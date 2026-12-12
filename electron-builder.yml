@@ -12,6 +12,8 @@ files:
   - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"
   - "!node_modules/@openai/**"
 win:
+  # gerado por npm run gen:icon (também é o ícone da janela)
+  icon: build/icon.ico
   target:
     # instalador
     - target: nsis

@@ -61,7 +61,7 @@ export async function runSelfTest(kind: string): Promise<void> {
       // thread começa numa conta e continua em outra (fork com o histórico): tem que lembrar a palavra
       const [a, b] = accs.filter((x) => x.loggedIn && !x.standby && !x.limitedUntil)
       if (!b) throw new Error('precisa de 2 contas logadas')
-      const base = { conversationId: 'selftest-migrate', parentId: null, cwd, model: 'gpt-6.2-astra', effort: 'low', sandbox: 'read-only' as const, approvalPolicy: 'never' as const }
+      const base = { conversationId: 'selftest-migrate', parentId: null, cwd, model: 'gpt-6.3-astra', effort: 'low', sandbox: 'read-only' as const, approvalPolicy: 'never' as const }
       const r1 = await runCodexTurn({ ...base, accountId: a.id, text: 'Guarde a palavra-código ABACAXI. Conte os arquivos .txt desta pasta e responda só o número.' })
       const r2 = await runCodexTurn({
         ...base,
@@ -114,7 +114,7 @@ export async function runSelfTest(kind: string): Promise<void> {
       getSettings().gptPriority = true
       const a = accs.find((x) => x.loggedIn && !x.standby && !x.limitedUntil)
       if (!a) throw new Error('precisa de 1 conta logada')
-      const base = { accountId: a.id, conversationId: 'selftest-fast', parentId: null, cwd, model: 'gpt-6.2-astra', effort: 'low', sandbox: 'read-only' as const, approvalPolicy: 'never' as const, abortOnCapacity: true }
+      const base = { accountId: a.id, conversationId: 'selftest-fast', parentId: null, cwd, model: 'gpt-6.3-astra', effort: 'low', sandbox: 'read-only' as const, approvalPolicy: 'never' as const, abortOnCapacity: true }
       const r1 = await runCodexTurn({ ...base, text: 'Conte os arquivos .txt desta pasta e responda só o número.' })
       // desligado (o padrão): o mesmo thread retomado volta para a velocidade padrão
       getSettings().gptPriority = process.env.ORQUESTRA_SELFTEST_FAST_OFF ? false : true
@@ -175,7 +175,7 @@ export async function runSelfTest(kind: string): Promise<void> {
         cwd,
         model: 'sonnet',
         permissionMode: 'auto',
-        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.2-sol', 'gpt-6.2-astra'], gptAccountId: null, gptEffort: null }
+        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.2-sol', 'gpt-6.3-astra'], gptAccountId: null, gptEffort: null }
       }
       prompts = [
         'Use um subagente GPT (somente leitura) para contar quantos arquivos .txt existem nesta pasta. Depois me diga o número, o modelo GPT e o raciocínio (effort) que você escolheu.'
@@ -188,7 +188,7 @@ export async function runSelfTest(kind: string): Promise<void> {
         model: 'haiku',
         // ORQUESTRA_SELFTEST_PERMS: outro modo (ex.: com o classificador do modo auto fora do ar)
         permissionMode: (process.env.ORQUESTRA_SELFTEST_PERMS as ClaudePermissionMode | undefined) ?? 'auto',
-        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.2-astra'], gptAccountId: null, gptEffort: 'low' }
+        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.3-astra'], gptAccountId: null, gptEffort: 'low' }
       }
       prompts = ['Use um subagente GPT de edição (gpt_agent_edit) para criar nesta pasta o arquivo novo.txt contendo só a palavra pronto. Depois me diga se deu certo.']
       cleanup.push(() => {
@@ -224,7 +224,7 @@ export async function runSelfTest(kind: string): Promise<void> {
         cwd,
         model: 'haiku',
         permissionMode: 'auto',
-        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.2-sol', 'gpt-6.2-astra'], gptAccountId: null, gptEffort: 'low' }
+        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.2-sol', 'gpt-6.3-astra'], gptAccountId: null, gptEffort: 'low' }
       }
       prompts = [
         'Lance DOIS subagentes GPT de leitura (gpt_agent) com run_in_background: true, na mesma resposta: um conta os arquivos .txt desta pasta, o outro conta os .md. ' +
@@ -247,7 +247,7 @@ export async function runSelfTest(kind: string): Promise<void> {
         cwd,
         model: 'haiku',
         permissionMode: 'auto',
-        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.2-astra'], gptAccountId: null, gptEffort: 'low' }
+        subagents: { enabled: true, preset: 'gpt', gptModels: ['gpt-6.3-astra'], gptAccountId: null, gptEffort: 'low' }
       }
       prompts = ['Use um subagente GPT de leitura (gpt_agent, sem segundo plano) para contar quantos arquivos .txt existem nesta pasta. Depois me diga só o número.']
     } else if (kind === 'queue') {
@@ -284,7 +284,7 @@ export async function runSelfTest(kind: string): Promise<void> {
       input =
         kind === 'image-claude'
           ? { provider: 'claude', cwd, model: 'haiku', permissionMode: 'auto', subagents: SUB_OFF }
-          : { provider: 'codex', cwd, model: process.env.ORQUESTRA_SELFTEST_MODEL || 'gpt-6.2-astra', accountId: logged[0]?.id ?? null, sandbox: 'read-only', effort: 'low' }
+          : { provider: 'codex', cwd, model: process.env.ORQUESTRA_SELFTEST_MODEL || 'gpt-6.3-astra', accountId: logged[0]?.id ?? null, sandbox: 'read-only', effort: 'low' }
       prompts = ['Qual é a cor da imagem anexada? Responda só a cor, em português.']
     } else if (kind === 'ultracode-real') {
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')
@@ -387,7 +387,7 @@ export async function runSelfTest(kind: string): Promise<void> {
         // com outra conta disponível passa para ela na 5ª; sem nenhuma, segue tentando na mesma
         (logged.filter((a) => !a.limitedUntil).length > 1
           ? notices.some((t) => /5x na conta .* continuando na conta/.test(t))
-          : notices.some((t) => /nenhuma outra conta disponível/.test(t))) && agent?.subagent?.model === 'gpt-6.2-astra' && top.some((t) => /\b2\b/.test(t))
+          : notices.some((t) => /nenhuma outra conta disponível/.test(t))) && agent?.subagent?.model === 'gpt-6.3-astra' && top.some((t) => /\b2\b/.test(t))
     }
     if (kind === 'queue') {
       const top = c.items.filter((i) => i.kind === 'text' && !(i as any).parentId).map((i) => (i as any).text as string)

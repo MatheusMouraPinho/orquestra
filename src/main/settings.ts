@@ -9,7 +9,7 @@ const DEFAULTS: AppSettings = {
   defaultSubagents: {
     enabled: false,
     preset: 'gpt',
-    gptModels: ['gpt-6.2-astra', 'gpt-6.2-sol'],
+    gptModels: ['gpt-6.3-astra', 'gpt-6.2-sol'],
     gptAccountId: null,
     gptEffort: null
   },
@@ -23,6 +23,26 @@ const DEFAULTS: AppSettings = {
   gptCapacityAccountSwitch: true,
   gptPriority: false,
   lastChat: null
+}
+
+/**
+ * Modelo novo no lugar do antigo nas escolhas salvas (subagentes e última conversa GPT).
+ * Uma vez só: quem voltar ao antigo depois continua nele.
+ */
+const MODEL_UPGRADES: Record<string, string> = { 'gpt-6.2-astra': 'gpt-6.3-astra' }
+
+function upgradeModels(s: AppSettings): void {
+  const done = new Set(s.modelUpgrades ?? [])
+  for (const [from, to] of Object.entries(MODEL_UPGRADES)) {
+    const key = `${from}>${to}`
+    if (done.has(key)) continue
+    done.add(key)
+    const sub = s.defaultSubagents
+    if (sub.gptModels.includes(from)) sub.gptModels = [...new Set(sub.gptModels.map((m) => (m === from ? to : m)))]
+    if (s.lastChat?.codex.model === from) s.lastChat = { ...s.lastChat, codex: { ...s.lastChat.codex, model: to } }
+  }
+  // fica salvo junto com a próxima mudança de configuração (a "última escolha" grava a cada conversa nova)
+  s.modelUpgrades = [...done]
 }
 
 let cache: AppSettings | null = null
@@ -46,6 +66,7 @@ export function getSettings(): AppSettings {
     sub.preset = 'gpt'
   }
   cache = { ...DEFAULTS, ...loaded, defaultSubagents: sub }
+  upgradeModels(cache)
   return cache
 }
 

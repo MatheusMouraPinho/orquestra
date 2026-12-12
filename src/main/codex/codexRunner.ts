@@ -112,6 +112,8 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
     model: o.model ?? null,
     sandbox: o.sandbox,
     approvalPolicy: o.approvalPolicy,
+    // os pedidos de permissão vêm para o app (desde o Codex 0.177 o padrão pode ser a revisão automática)
+    approvalsReviewer: 'user' as const,
     developerInstructions: o.developerInstructions ?? null
   }
   const tier = await serviceTier(o.model)

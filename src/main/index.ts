@@ -1,7 +1,8 @@
 import { app, BrowserWindow, shell } from 'electron'
-import { join } from 'node:path'
-import { writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { existsSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import icon from '../../build/icon.ico?asset'
 import { configureDataDir } from './paths'
 import { registerIpc } from './ipc'
 import { flushAll } from './store/conversations'
@@ -28,6 +29,8 @@ function createWindow(): BrowserWindow {
     minHeight: 560,
     show: false,
     title: 'Orquestra',
+    // ícone da janela e da barra de tarefas (também rodando da pasta do projeto, com o electron.exe)
+    icon,
     backgroundColor: '#1a1a19',
     autoHideMenuBar: true,
     webPreferences: {
@@ -88,7 +91,10 @@ app.on('second-instance', () => {
 })
 
 app.whenReady().then(() => {
-  app.setAppUserModelId('com.orquestra.app')
+  // ID do app na barra de tarefas só na versão instalada, cujo atalho tem esse ID e aponta para este exe.
+  // Na zip e rodando do projeto fica sem: um atalho do instalador com o mesmo ID apontando para um exe
+  // que não existe mais (desinstalado ou pasta movida) deixava o ícone da barra em branco.
+  if (existsSync(join(dirname(process.execPath), 'Uninstall Orquestra.exe'))) app.setAppUserModelId('com.orquestra.app')
   registerIpc()
   // Procura o Claude Code e o Codex instalados no PC (não vêm dentro do app)
   void refreshRuntime()
