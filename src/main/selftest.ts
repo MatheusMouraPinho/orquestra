@@ -453,7 +453,7 @@ export async function runSelfTest(kind: string): Promise<void> {
       result.cleanupError = String(e)
     }
   }
-  flushAll()
+  await flushAll()
   writeFileSync(out, JSON.stringify(result, null, 2))
   console.log('[selftest] resultado em', out, 'ok =', result.ok)
   app.quit()

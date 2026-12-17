@@ -3,7 +3,14 @@ import { Spinner } from './ui'
 import LimitsPanel from './LimitsPanel'
 
 export default function Sidebar(): React.JSX.Element {
-  const { conversations, currentId, busy, view, setView, open, accounts, status } = useStore()
+  const conversations = useStore((s) => s.conversations)
+  const currentId = useStore((s) => s.currentId)
+  const busy = useStore((s) => s.busy)
+  const view = useStore((s) => s.view)
+  const setView = useStore((s) => s.setView)
+  const open = useStore((s) => s.open)
+  const accounts = useStore((s) => s.accounts)
+  const status = useStore((s) => s.status)
   const limited = accounts.filter((a) => a.limitedUntil && !a.standby).length
 
   const remove = async (id: string, title: string): Promise<void> => {

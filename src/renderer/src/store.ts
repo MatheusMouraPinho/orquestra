@@ -14,7 +14,7 @@ import type {
   StatusInfo,
   RuntimeStatus
 } from '@shared/types'
-import { applyEvent } from '@shared/reducer'
+import { applyEvents } from '@shared/reducer'
 
 export type View = 'chat' | 'new' | 'accounts' | 'settings'
 
@@ -152,9 +152,9 @@ export const useStore = create<State>((set, get) => ({
       }))
       return
     }
-    // o streaming manda dezenas de eventos por segundo: junta os de ~1 quadro e redesenha uma vez só
+    // Reduzir o custo do histórico sem atrasar o teclado durante o streaming.
     queued.push({ cid, ev })
-    if (!flushTimer) flushTimer = setTimeout(flush, 16)
+    if (!flushTimer) flushTimer = setTimeout(flush, 32)
   }
 }))
 
@@ -167,7 +167,6 @@ function flush(): void {
   queued = []
   const cur = useStore.getState().current
   if (!cur) return
-  let items = cur.items
-  for (const { cid, ev } of evs) if (cid === cur.id) items = applyEvent(items, ev)
+  const items = applyEvents(cur.items, evs.filter(({ cid }) => cid === cur.id).map(({ ev }) => ev))
   if (items !== cur.items) useStore.setState({ current: { ...cur, items } })
 }

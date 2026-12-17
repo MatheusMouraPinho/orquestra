@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, shell } from 'electron'
 import { dirname, join } from 'node:path'
 import { existsSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -41,6 +41,10 @@ function createWindow(): BrowserWindow {
     }
   })
   win.once('ready-to-show', () => win.show())
+  win.webContents.on('context-menu', (_event, params) => {
+    if (!params.selectionText || params.isEditable) return
+    Menu.buildFromTemplate([{ role: 'copy', label: 'Copiar' }]).popup({ window: win })
+  })
   // Links externos abrem no navegador padrão
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) void shell.openExternal(url)
@@ -132,10 +136,34 @@ app.whenReady().then(() => {
   })
 })
 
-app.on('before-quit', () => {
-  flushAll()
+let quitting = false
+let flushed = false
+app.on('before-quit', (event) => {
+  if (flushed) return
+  event.preventDefault()
+  if (quitting) return
+  quitting = true
   disposeAll()
   stopAllHosts()
+  void (async () => {
+    for (;;) {
+      try {
+        await flushAll()
+        break
+      } catch (error) {
+        const { response } = await dialog.showMessageBox({
+          type: 'warning',
+          message: 'Não foi possível salvar as últimas alterações da conversa.',
+          detail: String(error),
+          buttons: ['Tentar novamente', 'Sair sem salvar'],
+          cancelId: 0
+        })
+        if (response === 1) break
+      }
+    }
+    flushed = true
+    app.quit()
+  })()
 })
 
 app.on('window-all-closed', () => {

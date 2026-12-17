@@ -1,7 +1,7 @@
 {
   "name": "orquestra",
   "productName": "Orquestra",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Chat desktop com Claude + várias contas Codex (GPT) e subagentes",
   "license": "MIT",
   "private": true,
@@ -12,6 +12,7 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "node --test scripts/chat.test.mjs",
     "gen:codex": "node scripts/gen-codex-protocol.mjs",
     "gen:icon": "node scripts/gen-icon.mjs",
     "dist": "electron-vite build && electron-builder --win --config electron-builder.yml"

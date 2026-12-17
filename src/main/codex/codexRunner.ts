@@ -155,6 +155,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
   // ---- estado do turno
   const pfx = `cx-${tid.slice(-6)}-`
   const seen = new Set<string>()
+  const openTools = new Set<string>()
   const outLen = new Map<string, number>()
   let finalText = ''
   const changed = new Set<string>()
@@ -169,6 +170,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
   const iid = (item: { id: string }): string => pfx + item.id
   const add = (item: Item): void => {
     seen.add(item.id)
+    if (item.kind === 'tool' && item.status === 'running') openTools.add(item.id)
     emit(o.conversationId, { type: 'item-add', item })
   }
 
@@ -215,6 +217,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
     const id = iid(it)
     if (!seen.has(id)) onStarted(it)
     if (!seen.has(id)) return
+    openTools.delete(id)
     switch (it.type) {
       case 'agentMessage':
         finalText = it.text ?? finalText
@@ -257,12 +260,17 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
 
   return await new Promise<RunResult>((resolve, reject) => {
     let finished = false
-    const finish = (turn: Turn | null, status: RunResult['status']): void => {
-      if (finished) return
+    const close = (): void => {
       finished = true
       host.threads.delete(tid)
       if (o.steer) o.steer.current = null
       o.signal?.removeEventListener('abort', onAbort)
+      // Em uma interrupção pode faltar item/completed para o último comando.
+      for (const id of openTools) emit(o.conversationId, { type: 'item-update', id, patch: { status: 'error', endedAt: Date.now() } })
+    }
+    const finish = (turn: Turn | null, status: RunResult['status']): void => {
+      if (finished) return
+      close()
       const err = turn?.error ?? null
       if (err) {
         lastError = err.message
@@ -370,6 +378,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
       if (turnId) void c.request('turn/interrupt', { threadId: tid, turnId }).catch(() => undefined)
       else finish(null, 'interrupted')
     }
+    if (o.signal?.aborted) return finish(null, 'interrupted')
     o.signal?.addEventListener('abort', onAbort, { once: true })
 
     c.request<TurnStartResponse>('turn/start', {
@@ -399,9 +408,8 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
         }
       })
       .catch((e) => {
-        host.threads.delete(tid)
         if (!finished) {
-          finished = true
+          close()
           reject(e)
         }
       })

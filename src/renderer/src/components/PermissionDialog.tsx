@@ -4,7 +4,9 @@ import { useStore } from '../store'
 import { Badge, Button } from './ui'
 
 export default function PermissionDialog(): React.JSX.Element | null {
-  const { permissions, conversations, open } = useStore()
+  const permissions = useStore((s) => s.permissions)
+  const conversations = useStore((s) => s.conversations)
+  const open = useStore((s) => s.open)
   const req = permissions[0]
 
   useEffect(() => {

@@ -133,7 +133,8 @@ export class ClaudeSession {
   private alwaysAllow = new Set<string>()
   private streamed = new Set<string>()
   private currentMsg = new Map<string, string>()
-  private toolNames = new Map<string, string>()
+  /** Chamadas do turno principal que ainda não receberam tool_result. */
+  private openTools = new Set<string>()
   private pendingGpt: { id: string; prompt: string }[] = []
   /** Prompts de subagente GPT de edição já aprovados no canUseTool (a ferramenta não pergunta de novo). */
   private approvedGptEdits: string[] = []
@@ -147,8 +148,8 @@ export class ClaudeSession {
   private gptTasks = new Map<string, { itemId: string; task: BgTask; abort: AbortController }>()
   /** Estado da sessão no Claude Code: só fica "idle" quando turno e segundo plano acabaram. */
   private state: 'idle' | 'running' | 'requires_action' | null = null
-  /** O turno atual foi aberto pelo Claude Code, não por uma mensagem nossa. */
-  private autoTurn = false
+  /** Distingue o fim de um turno do idle inicial, antes da primeira mensagem. */
+  private turnStarted = false
   /** Mensagens mandadas com o Claude trabalhando que ele ainda não leu (uuid = id do item). */
   private queuedUser = new Set<string>()
   /** "Enviar agora": o turno foi interrompido de propósito (o aviso de turno cortado não é erro). */
@@ -245,9 +246,12 @@ export class ClaudeSession {
 
   private async pump(q: Query): Promise<void> {
     try {
-      for await (const msg of q) this.handle(msg)
+      for await (const msg of q) {
+        if (this.q !== q) break
+        this.handle(msg)
+      }
     } catch (e) {
-      if (!this.stopCtrl.signal.aborted) {
+      if (this.q === q && !this.stopCtrl.signal.aborted) {
         emit(this.conversationId, {
           type: 'item-add',
           item: { kind: 'notice', id: randomUUID(), level: 'error', text: `Claude: ${(e as Error).message}`, fix: 'claude' }
@@ -258,9 +262,6 @@ export class ClaudeSession {
         this.q = null
         this.input = null
         this.dropTasks()
-        // sessão fechou com mensagem na fila: ela não chegou ao Claude
-        for (const u of this.queuedUser) emit(this.conversationId, { type: 'item-update', id: u, patch: { delivery: 'dropped' } })
-        this.queuedUser.clear()
         // Sessão encerrou: libera o estado de "ocupado"
         if (this.pendingTurns > 0) {
           this.pendingTurns = 0
@@ -299,21 +300,23 @@ export class ClaudeSession {
       case 'system': {
         const m = msg as any
         if (m.subtype === 'init') {
+          this.turnStarted = true
           if (m.session_id && m.session_id !== this.conv().claudeSessionId) {
             emit(id, { type: 'meta', patch: { claudeSessionId: m.session_id } })
           }
           // turno aberto pelo próprio Claude Code (ex.: um workflow em segundo plano terminou e ele vai responder)
           if (this.pendingTurns === 0) {
             this.pendingTurns = 1
-            this.autoTurn = true
             emit(id, { type: 'busy', busy: true })
           }
         } else if (m.subtype === 'session_state_changed') {
           this.state = m.state ?? null
-          // garantia: um turno aberto pelo Claude Code nunca deixa a conversa presa em "ocupado"
-          if (this.state === 'idle' && this.autoTurn && this.pendingTurns > 0) {
+          if (this.state === 'running') this.turnStarted = true
+          // Um turno interrompido pode fechar sem result.
+          if (this.state === 'idle' && this.turnStarted) {
+            this.finishTools()
             this.pendingTurns = 0
-            this.autoTurn = false
+            this.softStop = false
             emit(id, { type: 'busy', busy: false })
             this.maybeRestart()
           }
@@ -338,6 +341,7 @@ export class ClaudeSession {
         return
       case 'result': {
         const m = msg as any
+        this.finishTools()
         // Atualiza o painel de limites logo depois de cada resposta
         setTimeout(() => void refreshClaudeUsage().catch(() => undefined), 1500)
         const usage = m.usage ?? {}
@@ -370,10 +374,12 @@ export class ClaudeSession {
         } else if (m.is_error && m.result && !(this.stopCtrl.signal.aborted && /^\[ede_diagnostic\]/.test(String(m.result)))) {
           emit(id, { type: 'item-add', item: { kind: 'notice', id: randomUUID(), level: 'error', text: String(m.result) } })
         }
-        this.pendingTurns = 0
-        this.autoTurn = false
+        // Se o SDK já confirmou o próximo turno, não reiniciar a sessão no
+        // intervalo nem esconder "na fila". Só o uuid confirma a entrega.
+        this.pendingTurns = m.queued_turn_count > 0 && this.queuedUser.size ? 1 : 0
+        this.turnStarted = this.busy
         this.softStop = false
-        emit(id, { type: 'busy', busy: false })
+        emit(id, { type: 'busy', busy: this.busy })
         void this.readContext()
         this.maybeRestart()
         return
@@ -462,7 +468,8 @@ export class ClaudeSession {
   private gptStart(t: { id: string; itemId: string; description: string; abort: AbortController }): void {
     const task: BgTask = { id: t.id, type: 'gpt_agent', status: 'running', description: t.description, startedAt: Date.now() }
     this.gptTasks.set(t.id, { itemId: t.itemId, task, abort: t.abort })
-    emit(this.conversationId, { type: 'item-update', id: t.itemId, patch: { task } })
+    this.openTools.delete(t.itemId)
+    emit(this.conversationId, { type: 'item-update', id: t.itemId, patch: { task, status: 'done' } })
   }
 
   /**
@@ -532,8 +539,34 @@ export class ClaudeSession {
     }
   }
 
+  /** O SDK pode interromper uma chamada entre o início do bloco e o
+   * tool_result. Tarefas já lançadas e os filhos delas têm vida própria. */
+  private finishTools(): void {
+    this.turnStarted = false
+    this.currentMsg.delete('')
+    if (this.openTools.size) {
+      for (const it of this.conv().items) {
+        if (it.kind !== 'tool' || !this.openTools.has(it.id) || it.status !== 'running') continue
+        emit(this.conversationId, {
+          type: 'item-update', id: it.id,
+          patch: it.task ? { status: 'done' } : { status: 'error', endedAt: Date.now(), output: 'Chamada interrompida antes de retornar um resultado.' }
+        })
+      }
+      this.pendingGpt = this.pendingGpt.filter((p) => !this.openTools.has(p.id))
+      this.openTools.clear()
+    }
+    this.approvedGptEdits = []
+  }
+
   /** Sessão fechou: o que estava em segundo plano morreu junto. */
   private dropTasks(): void {
+    this.finishTools()
+    this.pendingGpt = []
+    this.currentMsg.clear()
+    this.streamed.clear()
+    this.softStop = false
+    for (const u of this.queuedUser) emit(this.conversationId, { type: 'item-update', id: u, patch: { delivery: 'dropped' } })
+    this.queuedUser.clear()
     for (const e of this.tasks.values()) if (e.task.status === 'running') this.updateTask(e, { status: 'stopped', endedAt: Date.now() })
     this.tasks.clear()
     this.liveTasks.clear()
@@ -571,7 +604,11 @@ export class ClaudeSession {
         if (b?.type === 'text') emit(id, { type: 'item-add', item: { kind: 'text', id: itemId, text: b.text ?? '', parentId } })
         else if (b?.type === 'thinking') emit(id, { type: 'item-add', item: { kind: 'thinking', id: itemId, text: b.thinking ?? '', parentId } })
         else if (b?.type === 'tool_use' || b?.type === 'server_tool_use' || b?.type === 'mcp_tool_use') {
-          this.toolNames.set(b.id, b.name)
+          // O começo do bloco ainda não lançou um GPT. Uma mensagem nova
+          // pode cortar o JSON do prompt e o SDK descarta esse bloco sem
+          // tool_result. Só mostrar o card com a chamada completa abaixo.
+          if (isGptAgentTool(b.name)) return
+          if (!parentId) this.openTools.add(b.id)
           emit(id, {
             type: 'item-add',
             item: {
@@ -614,10 +651,10 @@ export class ClaudeSession {
       } else if (b.type === 'thinking' && !wasStreamed && b.thinking) {
         emit(id, { type: 'item-add', item: { kind: 'thinking', id: `${m.id}:t${idx}`, text: b.thinking, parentId } })
       } else if (b.type === 'tool_use' || b.type === 'server_tool_use' || b.type === 'mcp_tool_use') {
-        this.toolNames.set(b.id, b.name)
-        const found = this.conv().items.find((i) => i.id === b.id)
+        const found = this.conv().items.findLast((i) => i.id === b.id)
         const existing = found && found.kind === 'tool' ? found : null
         const status = existing && existing.status !== 'running' ? existing.status : 'running'
+        if (!parentId && status === 'running') this.openTools.add(b.id)
         emit(id, {
           type: 'item-add',
           item: {
@@ -640,7 +677,7 @@ export class ClaudeSession {
                   : null
           }
         })
-        if (isGptAgentTool(b.name) && typeof b.input?.prompt === 'string') {
+        if (!existing && isGptAgentTool(b.name) && typeof b.input?.prompt === 'string') {
           this.pendingGpt.push({ id: b.id, prompt: b.input.prompt })
         }
       }
@@ -652,6 +689,8 @@ export class ClaudeSession {
     if (!Array.isArray(content)) return
     for (const b of content) {
       if (b?.type !== 'tool_result') continue
+      this.openTools.delete(b.tool_use_id)
+      this.pendingGpt = this.pendingGpt.filter((p) => p.id !== b.tool_use_id)
       const text = resultText(b.content)
       const denied = b.is_error && /denied|negou|rejected|permission/i.test(text) && text.length < 400
       emit(this.conversationId, {
@@ -770,16 +809,18 @@ export class ClaudeSession {
    */
   async send(text: string, images: string[] = []): Promise<void> {
     const id = this.conversationId
-    const first = !this.conv().items.some((i) => i.kind === 'user')
-    const during = this.busy
     if (this.stopCtrl.signal.aborted) this.stopCtrl = new AbortController()
     await this.ensureQuery()
+    if (!this.input) throw new Error('A sessão do Claude foi encerrada antes do envio.')
+    const first = !this.conv().items.some((i) => i.kind === 'user')
+    const during = this.busy
     const uuid = randomUUID()
-    if (during) this.queuedUser.add(uuid)
     // mudança nos subagentes GPT com a sessão aberta: o Claude fica sabendo antes da mensagem
     const note = this.gptNote
-    this.gptNote = null
     const content = note ? `${note}\n\n${text}` : text
+    const payload = images.length ? withImages(content, images) : content
+    this.gptNote = null
+    if (during) this.queuedUser.add(uuid)
     emit(id, {
       type: 'item-add',
       item: { kind: 'user', id: uuid, text, ts: Date.now(), ...(images.length ? { images } : {}), ...(during ? { delivery: 'queued' as const } : {}) }
@@ -789,9 +830,9 @@ export class ClaudeSession {
       this.pendingTurns++
       emit(id, { type: 'busy', busy: true })
     }
-    this.input!.push({
+    this.input.push({
       type: 'user',
-      message: { role: 'user', content: images.length ? withImages(content, images) : content },
+      message: { role: 'user', content: payload },
       parent_tool_use_id: null,
       origin: { kind: 'human' },
       uuid: uuid as SDKUserMessage['uuid'],
@@ -856,7 +897,11 @@ export class ClaudeSession {
 
   dispose(): void {
     // conversa apagada / app fechando (o reinício de configuração espera o segundo plano acabar)
-    for (const g of this.gptTasks.values()) g.abort.abort()
+    for (const g of this.gptTasks.values()) {
+      g.abort.abort()
+      this.updateTask(g, { status: 'stopped', endedAt: Date.now() })
+    }
+    this.gptTasks.clear()
     const q = this.q
     this.q = null
     this.input?.close()

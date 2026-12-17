@@ -26,9 +26,9 @@ export function registerIpc(): void {
     const { items, ...meta } = c
     return meta
   })
-  handle('conv:delete', (id: string) => {
+  handle('conv:delete', async (id: string) => {
     disposeSession(id)
-    store.deleteConversation(id)
+    await store.deleteConversation(id)
     removeAttachments(id)
   })
   handle('conv:rename', (id: string, title: string) => {

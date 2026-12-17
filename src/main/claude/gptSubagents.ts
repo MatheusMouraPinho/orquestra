@@ -443,6 +443,7 @@ export function createGptServer(ctx: GptServerContext) {
     const signals = [ctx.stopSignal(), bg ? own.signal : (extra as any)?.signal].filter(Boolean) as AbortSignal[]
     const signal = signals.length ? AbortSignal.any(signals) : undefined
     let parentId = ctx.claimToolUse(args.prompt)
+    const ownCard = !parentId
     if (edits && !(await ctx.authorizeEdit(args, signal))) {
       return { content: [{ type: 'text' as const, text: 'O usuário negou esta ação: o subagente GPT não pode editar arquivos agora.' }], isError: true }
     }
@@ -456,6 +457,12 @@ export function createGptServer(ctx: GptServerContext) {
 
     if (!bg) {
       const r = await work(args, parentId, sandbox, signal)
+        .catch((e: Error): AgentOutcome => ({ status: 'failed', text: `Falha no subagente GPT: ${e.message}`, finalText: '' }))
+      // O card criado aqui não tem um tool_use_id do SDK para receber tool_result.
+      if (ownCard) emit(conversationId, {
+        type: 'item-update', id: parentId,
+        patch: { status: r.status === 'completed' ? 'done' : r.status === 'stopped' ? 'denied' : 'error', output: r.text, endedAt: Date.now() }
+      })
       return { content: [{ type: 'text' as const, text: r.text }], isError: r.status === 'failed' }
     }
 

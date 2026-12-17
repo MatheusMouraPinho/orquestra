@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import type { BgTask, ClaudePermissionMode, CodexSandbox, ConversationMeta, SubagentConfig } from '@shared/types'
 import { activeIdFor } from '@shared/names'
 import { useStore } from '../store'
@@ -38,37 +39,72 @@ function bgLabel(t: BgTask): string {
 }
 
 export default function ChatView(): React.JSX.Element {
-  const { current, busy } = useStore()
+  const current = useStore((s) => s.current)
+  const meta = useStore((s) => s.conversations.find((c) => c.id === s.currentId))
+  const isBusy = useStore((s) => !!s.currentId && !!s.busy[s.currentId])
+  const bgRunning = useStore(useShallow((s) => {
+    const tasks: BgTask[] = []
+    for (const it of s.current?.items ?? []) {
+      if (it.kind === 'tool' && !it.parentId && it.task?.status === 'running') tasks.push(it.task)
+    }
+    return tasks
+  }))
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  const dragging = useRef(false)
 
-  useEffect(() => {
+  const follow = (): void => {
     const el = scroller.current
-    if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [current?.items])
+    if (!el || !stick.current || dragging.current) return
+    const selection = window.getSelection()
+    if (selection && !selection.isCollapsed && el.contains(selection.anchorNode)) return
+    el.scrollTop = el.scrollHeight
+  }
 
-  // a caixa de mensagem cresce (texto, print anexado): o chat continua no fim
+  // Não puxar a conversa enquanto o usuário arrasta o mouse ou copia texto.
+  // Observar a altura real evita forçar layout a cada delta de um card fechado.
   useEffect(() => {
     const el = scroller.current
     if (!el) return
-    const ro = new ResizeObserver(() => {
-      if (stick.current) el.scrollTop = el.scrollHeight
-    })
+    stick.current = true
+    dragging.current = false
+    let paused = false
+    const release = (): void => {
+      dragging.current = false
+    }
+    const selectionChanged = (): void => {
+      const selection = window.getSelection()
+      if (selection && !selection.isCollapsed && el.contains(selection.anchorNode)) paused = true
+      else if (paused) {
+        paused = false
+        requestAnimationFrame(follow)
+      }
+    }
+    const ro = new ResizeObserver(follow)
     ro.observe(el)
-    return () => ro.disconnect()
+    if (el.firstElementChild) ro.observe(el.firstElementChild)
+    document.addEventListener('selectionchange', selectionChanged)
+    window.addEventListener('pointerup', release)
+    window.addEventListener('pointercancel', release)
+    window.addEventListener('blur', release)
+    return () => {
+      ro.disconnect()
+      document.removeEventListener('selectionchange', selectionChanged)
+      window.removeEventListener('pointerup', release)
+      window.removeEventListener('pointercancel', release)
+      window.removeEventListener('blur', release)
+    }
   }, [current?.id])
 
   if (!current) return <div className="m-auto text-muted">Escolha ou crie uma conversa.</div>
-  const isBusy = !!busy[current.id]
-  // workflow do Ultracode / subagente que o Claude deixou rodando depois de responder
-  const bgRunning = current.items.flatMap((i) => (i.kind === 'tool' && i.task?.status === 'running' && !i.parentId ? [i.task] : []))
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <Header meta={current} />
+      <Header meta={meta ?? current} />
       <div
         ref={scroller}
         className="min-h-0 flex-1 overflow-y-auto"
+        onPointerDown={(e) => { if (e.button === 0) dragging.current = true }}
         onScroll={(e) => {
           const el = e.currentTarget
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
@@ -83,7 +119,7 @@ export default function ChatView(): React.JSX.Element {
               <div className="mt-1 font-mono text-[12px] text-faint">{current.cwd}</div>
             </div>
           )}
-          <ItemList key={current.id} items={current.items} all={current.items} />
+          <ItemList key={current.id} items={current.items} />
           {isBusy && (
             <div className="my-3 flex items-center gap-2 text-[12.5px] text-muted">
               <Spinner className={current.provider === 'claude' ? 'text-claude' : 'text-gpt'} /> Trabalhando…
@@ -98,12 +134,12 @@ export default function ChatView(): React.JSX.Element {
           )}
         </div>
       </div>
-      <Composer meta={current} busy={isBusy} bgTaskIds={bgRunning.map((t) => t.id)} />
+      <Composer meta={meta ?? current} busy={isBusy} bgRunning={bgRunning} />
     </div>
   )
 }
 
-function Header({ meta }: { meta: ConversationMeta }): React.JSX.Element {
+const Header = memo(function Header({ meta }: { meta: ConversationMeta }): React.JSX.Element {
   const accounts = useStore((s) => s.accounts)
   const [editing, setEditing] = useState(false)
   const [title, setTitle] = useState(meta.title)
@@ -135,10 +171,14 @@ function Header({ meta }: { meta: ConversationMeta }): React.JSX.Element {
       </span>
     </div>
   )
-}
+})
 
-function Composer({ meta, busy, bgTaskIds }: { meta: ConversationMeta; busy: boolean; bgTaskIds: string[] }): React.JSX.Element {
-  const { settings, accounts, codexModels, claudeUsage } = useStore()
+const Composer = memo(function Composer({ meta, busy, bgRunning }: { meta: ConversationMeta; busy: boolean; bgRunning: BgTask[] }): React.JSX.Element {
+  const bgTaskIds = bgRunning.map((t) => t.id)
+  const settings = useStore((s) => s.settings)
+  const accounts = useStore((s) => s.accounts)
+  const codexModels = useStore((s) => s.codexModels)
+  const claudeUsage = useStore((s) => s.claudeUsage)
   const claudeModels = claudeUsage?.models ?? []
   const shownModel = effectiveClaudeModel(meta.model, claudeUsage?.recommendedModel ?? null, claudeModels)
   const modelInfo = claudeModels.find((m) => m.value === shownModel)
@@ -305,4 +345,4 @@ function Composer({ meta, busy, bgTaskIds }: { meta: ConversationMeta; busy: boo
       </div>
     </div>
   )
-}
+})

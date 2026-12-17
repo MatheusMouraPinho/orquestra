@@ -4,7 +4,9 @@ import { Button, Spinner } from './ui'
 
 /** Aviso quando o Claude Code não está logado na assinatura. */
 export default function ClaudeAuthBanner(): React.JSX.Element | null {
-  const { claudeUsage, loadStatus, runtime } = useStore()
+  const claudeUsage = useStore((s) => s.claudeUsage)
+  const loadStatus = useStore((s) => s.loadStatus)
+  const runtime = useStore((s) => s.runtime)
   const [checking, setChecking] = useState(false)
   const [opened, setOpened] = useState(false)
   // Só depois da primeira consulta (evita piscar o aviso ao abrir o app)

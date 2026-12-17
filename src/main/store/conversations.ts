@@ -1,13 +1,13 @@
-import { existsSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { ChatEvent, Conversation, ConversationMeta, Item, NewConversationInput } from '../../shared/types'
 import { applyEvent } from '../../shared/reducer'
 import { conversationsDir } from '../paths'
 import { readJson } from '../json'
+import { ConversationFile } from './conversationFile'
 
-const cache = new Map<string, Conversation>()
-const saveTimers = new Map<string, NodeJS.Timeout>()
+const cache = new Map<string, ConversationFile>()
 
 function fileFor(id: string): string {
   return join(conversationsDir(), `${id}.json`)
@@ -32,11 +32,12 @@ export function listConversations(): ConversationMeta[] {
 
 export function getConversation(id: string): Conversation | null {
   const cached = cache.get(id)
-  if (cached) return cached
+  if (cached) return cached.current
   const f = fileFor(id)
   if (!existsSync(f)) return null
   try {
-    const c = readJson<Conversation>(f)
+    const file = new ConversationFile(f, readJson<Conversation>(f))
+    const c = file.current
     // Itens que ficaram "rodando" quando o app fechou (o segundo plano morre junto com a sessão)
     c.items = c.items.map((i) => {
       if (i.kind !== 'tool') return i
@@ -44,9 +45,10 @@ export function getConversation(id: string): Conversation | null {
       if (out.task?.status === 'running') out = { ...out, task: { ...out.task, status: 'stopped' as const } }
       return out
     })
-    cache.set(id, c)
+    cache.set(id, file)
     return c
-  } catch {
+  } catch (error) {
+    console.warn('[conversa] não foi possível abrir', f, error)
     return null
   }
 }
@@ -68,17 +70,18 @@ export function createConversation(input: NewConversationInput): Conversation {
     effort: input.effort ?? null,
     items: []
   }
-  cache.set(c.id, c)
-  saveNow(c.id)
+  // Arquivo novo e vazio, já visível em conv:list antes de voltar à janela.
+  const f = fileFor(c.id)
+  writeFileSync(f, JSON.stringify(c), { flag: 'wx' })
+  cache.set(c.id, new ConversationFile(f, c))
   return c
 }
 
 export function updateMeta(id: string, patch: Partial<ConversationMeta>): Conversation | null {
   const c = getConversation(id)
   if (!c) return null
-  const next: Conversation = { ...c, ...patch, id: c.id, items: c.items, updatedAt: Date.now() }
-  cache.set(id, next)
-  scheduleSave(id)
+  const next: Conversation = { ...c, ...patch, id: c.id, items: c.items, updatedAt: Math.max(c.updatedAt + 1, Date.now()) }
+  cache.get(id)!.update(next)
   return next
 }
 
@@ -91,42 +94,18 @@ export function applyToConversation(id: string, ev: ChatEvent): void {
   }
   const items: Item[] = applyEvent(c.items, ev)
   if (items !== c.items) {
-    cache.set(id, { ...c, items, updatedAt: Date.now() })
-    scheduleSave(id)
+    cache.get(id)!.update({ ...c, items, updatedAt: Math.max(c.updatedAt + 1, Date.now()) })
   }
 }
 
-export function deleteConversation(id: string): void {
+export async function deleteConversation(id: string): Promise<void> {
+  if (!getConversation(id)) return
+  await cache.get(id)!.remove()
   cache.delete(id)
-  const t = saveTimers.get(id)
-  if (t) clearTimeout(t)
-  saveTimers.delete(id)
-  const f = fileFor(id)
-  if (existsSync(f)) unlinkSync(f)
 }
 
-function scheduleSave(id: string): void {
-  const prev = saveTimers.get(id)
-  if (prev) clearTimeout(prev)
-  saveTimers.set(
-    id,
-    setTimeout(() => saveNow(id), 800)
-  )
-}
-
-export function saveNow(id: string): void {
-  const c = cache.get(id)
-  if (!c) return
-  const f = fileFor(id)
-  const tmp = `${f}.tmp`
-  writeFileSync(tmp, JSON.stringify(c), 'utf8')
-  renameSync(tmp, f)
-  saveTimers.delete(id)
-}
-
-export function flushAll(): void {
-  for (const [id, t] of saveTimers) {
-    clearTimeout(t)
-    saveNow(id)
-  }
+export async function flushAll(): Promise<void> {
+  const results = await Promise.allSettled([...cache.values()].map((file) => file.flush()))
+  const failure = results.find((r) => r.status === 'rejected')
+  if (failure) throw failure.reason
 }

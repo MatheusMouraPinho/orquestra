@@ -181,7 +181,7 @@ const ToolCard = memo(function ToolCard({ t, kids }: { t: ToolItem; kids: Item[]
   const expanded = open
   const now = useNow(status === 'running' && (isAgent || !!t.task))
   const elapsed = elapsedOf(t, status === 'running', now)
-  const diff = t.diff || inputDiff(t)
+  const diff = expanded ? t.diff || inputDiff(t) : null
   const isCmd = t.name === 'Bash' || t.name === 'PowerShell' || t.name === 'Comando'
   const showInput = !diff && !isCmd && t.input !== undefined && !isAgent
   const script = isWorkflow ? (t.input as any)?.script : undefined
@@ -253,7 +253,7 @@ const ToolCard = memo(function ToolCard({ t, kids }: { t: ToolItem; kids: Item[]
           )}
           {isAgent && kids.length > 0 && (
             <div className={`border-l-2 pl-3 ${t.subagent?.provider === 'codex' ? 'border-gpt/50' : 'border-claude/50'}`}>
-              <ItemList items={kids} all={null} />
+              <ItemList items={kids} />
             </div>
           )}
           {isCmd && <pre className="overflow-x-auto rounded bg-[#161615] p-2 font-mono text-[12px] text-fg">$ {t.title}</pre>}
@@ -500,7 +500,7 @@ function sameItems(a: Item[], b: Item[]): boolean {
 }
 
 type Block =
-  | { kind: 'one'; key: string; item: Item; kids: Item[] }
+  | { kind: 'one'; key: string; item: Item }
   | { kind: 'activity'; key: string; items: Item[] }
   | { kind: 'notices'; key: string; items: NoticeItem[] }
 
@@ -513,7 +513,11 @@ function toBlocks(roots: Item[], childrenOf: Map<string, Item[]>): Block[] {
   const blocks: Block[] = []
   for (const it of roots) {
     if (blank(it)) continue
-    const kids = collect(it.id, childrenOf)
+    const kids = childrenOf.get(it.id) ?? EMPTY
+    // Versões anteriores gravavam o início de chamadas GPT descartadas
+    // antes de receberem o prompt. Não exibir esses cards vazios no histórico.
+    if (it.kind === 'tool' && /^mcp__gpt__gpt_agent/.test(it.name) && !it.title && !it.input &&
+        !it.task && !it.output && !it.subagent && !kids.length && it.status === 'error') continue
     const last = blocks[blocks.length - 1]
     if (it.kind === 'thinking' || (it.kind === 'tool' && !it.task && !isAgentTool(it, kids))) {
       if (last?.kind === 'activity') last.items.push(it)
@@ -521,13 +525,13 @@ function toBlocks(roots: Item[], childrenOf: Map<string, Item[]>): Block[] {
     } else if (it.kind === 'notice' && !it.fix) {
       if (last?.kind === 'notices' && last.items[0].level === it.level) last.items.push(it)
       else blocks.push({ kind: 'notices', key: `n-${it.id}`, items: [it] })
-    } else blocks.push({ kind: 'one', key: it.id, item: it, kids })
+    } else blocks.push({ kind: 'one', key: it.id, item: it })
   }
   return blocks
 }
 
-function BlockView({ b }: { b: Block }): React.JSX.Element | null {
-  if (b.kind === 'one') return <SingleItem item={b.item} kids={b.kids} />
+function BlockView({ b, childrenOf }: { b: Block; childrenOf: Map<string, Item[]> }): React.JSX.Element | null {
+  if (b.kind === 'one') return <SingleItem item={b.item} kids={collect(b.item.id, childrenOf)} />
   if (b.kind === 'notices') return <NoticeRun items={b.items} />
   // um item sozinho fica como está (uma linha); dois ou mais viram um grupo
   if (b.items.length === 1) return <SingleItem item={b.items[0]} kids={EMPTY} />
@@ -539,28 +543,37 @@ const PAGE = 150
 
 /**
  * Renderiza uma lista de itens. Os filhos (parentId) aparecem dentro do card do pai.
- * `all` = lista completa (para achar filhos); null quando `items` já são os filhos.
+ * Filhos de cards fora da página não precisam ser percorridos recursivamente.
  */
-export function ItemList({ items, all }: { items: Item[]; all: Item[] | null }): React.JSX.Element {
+export const ItemList = memo(function ItemList({ items }: { items: Item[] }): React.JSX.Element {
   const [shown, setShown] = useState(PAGE)
-  const source = all ?? items
-  const ids = new Set(source.map((i) => i.id))
+  const [pinned, setPinned] = useState<number | null>(null)
+  // Apenas ferramentas podem ter filhos. Não indexar textos, deltas e resultados.
+  const ids = new Set<string>()
+  for (const it of items) if (it.kind === 'tool') ids.add(it.id)
   const childrenOf = new Map<string, Item[]>()
-  for (const it of source) {
+  const roots: Item[] = []
+  for (const it of items) {
     const p = 'parentId' in it ? it.parentId : null
     if (p && ids.has(p)) {
-      const arr = childrenOf.get(p) ?? []
-      arr.push(it)
-      childrenOf.set(p, arr)
-    }
+      const arr = childrenOf.get(p)
+      if (arr) arr.push(it)
+      else childrenOf.set(p, [it])
+    } else roots.push(it)
   }
-  const own = all ? null : new Set(items.map((i) => i.id))
-  const roots = items.filter((it) => {
-    const p = 'parentId' in it ? it.parentId : null
-    return !p || !ids.has(p) || (own !== null && !own.has(p))
-  })
   const blocks = toBlocks(roots, childrenOf)
-  const hidden = Math.max(0, blocks.length - shown)
+  const first = Math.max(0, blocks.length - shown)
+  // O limite de 150 blocos não pode desmontar o início da seleção quando
+  // chega outra mensagem no fim. Liberar a página junto com a seleção.
+  useEffect(() => {
+    const pin = (): void => {
+      const selection = window.getSelection()
+      setPinned((prev) => selection && !selection.isCollapsed ? prev ?? first : null)
+    }
+    document.addEventListener('selectionchange', pin)
+    return () => document.removeEventListener('selectionchange', pin)
+  }, [first])
+  const hidden = Math.min(first, pinned ?? first)
   return (
     <>
       {hidden > 0 && (
@@ -571,16 +584,17 @@ export function ItemList({ items, all }: { items: Item[]; all: Item[] | null }):
         </div>
       )}
       {(hidden ? blocks.slice(hidden) : blocks).map((b) => (
-        <BlockView key={b.key} b={b} />
+        <BlockView key={b.key} b={b} childrenOf={childrenOf} />
       ))}
     </>
   )
-}
+})
 
 /** Filhos diretos + descendentes (para subagentes aninhados). */
 function collect(id: string, map: Map<string, Item[]>): Item[] {
   const direct = map.get(id)
   if (!direct) return EMPTY
+  if (!direct.some((it) => map.has(it.id))) return direct
   const out: Item[] = []
   for (const d of direct) {
     out.push(d)

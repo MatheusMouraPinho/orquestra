@@ -74,7 +74,9 @@ function Row({
 
 /** Painel compacto com os limites de uso de todas as contas (Claude + cada conta Codex). */
 export default function LimitsPanel(): React.JSX.Element {
-  const { claudeUsage: cu, accounts, setView } = useStore()
+  const cu = useStore((s) => s.claudeUsage)
+  const accounts = useStore((s) => s.accounts)
+  const setView = useStore((s) => s.setView)
   const [refreshing, setRefreshing] = useState(false)
 
   const refresh = async (): Promise<void> => {
