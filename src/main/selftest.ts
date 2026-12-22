@@ -30,13 +30,13 @@ const SUB_OFF: SubagentConfig = { enabled: false, preset: 'gpt', gptModels: [], 
  *   ORQUESTRA_SELFTEST=claude|codex|claude-gpt|fallback|switch|ultracode  ORQUESTRA_SELFTEST_OUT=resultado.json  electron .
  * Permissões são aprovadas automaticamente neste modo.
  *
- *  claude     Claude (haiku) em Auto mode usando uma ferramenta
+ *  claude     Claude (haiku, ou ORQUESTRA_SELFTEST_MODEL) em Auto mode usando uma ferramenta
  *  codex      conversa GPT criando um arquivo
  *  claude-gpt Claude delegando para subagente GPT com raciocínio "Auto" (o Claude escolhe o nível pela tarefa)
  *  fallback   primeira conta "no limite": a conversa GPT tem que ir para a próxima
  *  switch     alterna um e-mail para o outro tipo de conta, usa e volta
  *  ultracode  abre com "Subagentes: Claude" (ultracode), desliga e religa ao vivo; confere no registro do Claude Code
- *  ultracode-real  Opus 5.5 + Subagentes Claude corrigindo um projeto com bugs e escrevendo testes (gasta de verdade)
+ *  ultracode-real  Opus + Subagentes Claude corrigindo um projeto com bugs e escrevendo testes (gasta de verdade)
  *  background subagente Claude em segundo plano: o card acompanha e o Claude responde sozinho quando ele termina
  *  image-claude / image-codex  print anexado (quadrado vermelho): o modelo tem que dizer a cor
  *  gpt-capacity  subagente GPT com 5 "sem capacidade" fingidos: tenta 4x na conta e na 5ª termina em outra, mesmo modelo
@@ -167,7 +167,7 @@ export async function runSelfTest(kind: string): Promise<void> {
       prompts = ['Responda só: OK']
       result.expectAccount = alt.id
     } else if (kind === 'claude') {
-      input = { provider: 'claude', cwd, model: 'haiku', permissionMode: 'auto', subagents: SUB_OFF }
+      input = { provider: 'claude', cwd, model: process.env.ORQUESTRA_SELFTEST_MODEL || 'haiku', permissionMode: 'auto', subagents: SUB_OFF }
       prompts = ['Liste os arquivos desta pasta usando uma ferramenta e responda com a quantidade.']
     } else if (kind === 'claude-gpt') {
       input = {

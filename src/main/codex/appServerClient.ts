@@ -86,7 +86,7 @@ export class AppServerClient extends EventEmitter {
       })
 
       this.request('initialize', {
-        clientInfo: { name: 'orquestra', title: 'Orquestra', version: '0.1.10' },
+        clientInfo: { name: 'orquestra', title: 'Orquestra', version: '0.1.11' },
         capabilities: { experimentalApi: false, requestAttestation: false }
       })
         .then((res: any) => {
