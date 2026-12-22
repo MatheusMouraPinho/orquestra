@@ -13,6 +13,7 @@ const mocks = {
     export * from '/src/main/claude/claudeSession.ts'
     export * from '/src/main/store/conversations.ts'
     export * from '/src/main/store/conversationFile.ts'
+    export * from '/src/main/store/compactHistory.ts'
     export * from '/src/shared/reducer.ts'
   `,
   './electron-test': `
@@ -197,4 +198,42 @@ test('stream contínuo consolida lotes grandes e preserva o texto entre os bloco
   assert.deepEqual(await read(path), latest)
   await assert.rejects(fs.stat(path + '.pending'), { code: 'ENOENT' })
   await file.flush()
+})
+
+const command = (n, output) => ({ kind: 'tool', id: 'c' + n, name: 'Comando', title: 'cmd ' + n, input: { command: 'cmd ' + n, cwd: 'D:/x' }, status: 'done', parentId: null, output })
+
+test('comandos antigos guardam começo e fim; recentes e o resto da conversa ficam inteiros', () => {
+  const long = 'INICIO' + 'x'.repeat(5000) + 'FIM'
+  const text = { kind: 'text', id: 't', text: long }
+  const read = { ...command('r', long), name: 'Read' }
+  const items = [text, read, command(0, long), command(1, 'curta'), ...Array.from({ length: 2000 }, (_, i) => command(i + 2, long))]
+  const out = chat.compactHistory(items)
+  assert.equal(out.length, items.length)
+  assert.equal(out[0], text)
+  assert.equal(out[1], read)
+  assert.ok(out[2].output.length < 1200)
+  assert.match(out[2].output, /^INICIO[^]*4009 caracteres omitidos[^]*FIM$/)
+  assert.equal(out[3].output, 'curta')
+  assert.ok(out.slice(4).every((it) => it.output === long))
+  assert.deepEqual(out[2].input, { cwd: 'D:/x' })
+  assert.equal(out[2].title, 'cmd 0')
+  assert.equal(items[2].output, long)
+  assert.equal(chat.compactHistory(out), out)
+})
+
+test('abrir uma conversa grande reduz o arquivo sem mudar a data', async () => {
+  const id = 'compact'
+  const path = join(root, 'conversations', id + '.json')
+  await fs.writeFile(path, JSON.stringify({ id, title: 'x', updatedAt: 5, items: Array.from({ length: 2600 }, (_, i) => command(i, 'y'.repeat(3000))) }))
+  const before = (await fs.stat(path)).size
+  assert.equal(chat.getConversation(id).updatedAt, 5)
+  chat.applyToConversation(id, { type: 'item-add', item: { kind: 'text', id: 'novo', text: 'oi' } })
+  await chat.flushAll()
+  const saved = await read(path)
+  assert.ok((await fs.stat(path)).size < before)
+  assert.equal(saved.items.length, 2601)
+  assert.ok(saved.items[0].output.length < 1200)
+  assert.equal(saved.items[2599].output.length, 3000)
+  assert.equal(saved.items.at(-1).text, 'oi')
+  await assert.rejects(fs.stat(path + '.pending'), { code: 'ENOENT' })
 })

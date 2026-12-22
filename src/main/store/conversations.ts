@@ -5,6 +5,7 @@ import type { ChatEvent, Conversation, ConversationMeta, Item, NewConversationIn
 import { applyEvent } from '../../shared/reducer'
 import { conversationsDir } from '../paths'
 import { readJson } from '../json'
+import { compactHistory } from './compactHistory'
 import { ConversationFile } from './conversationFile'
 
 const cache = new Map<string, ConversationFile>()
@@ -46,7 +47,10 @@ export function getConversation(id: string): Conversation | null {
       return out
     })
     cache.set(id, file)
-    return c
+    // Reduz os comandos antigos e regrava em segundo plano. Sem mexer em updatedAt: abrir não reordena a lista.
+    const items = compactHistory(c.items)
+    if (items !== c.items) file.update({ ...c, items })
+    return file.current
   } catch (error) {
     console.warn('[conversa] não foi possível abrir', f, error)
     return null

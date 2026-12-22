@@ -185,7 +185,7 @@ export async function runCodexTurn(o: RunOptions): Promise<RunResult> {
         add({ kind: 'thinking', id, text: (it.summary ?? []).join('\n'), parentId })
         break
       case 'commandExecution':
-        add({ kind: 'tool', id, name: 'Comando', title: it.command, input: { command: it.command, cwd: it.cwd }, status: 'running', parentId, output: '', startedAt: Date.now() })
+        add({ kind: 'tool', id, name: 'Comando', title: it.command, input: { cwd: it.cwd }, status: 'running', parentId, output: '', startedAt: Date.now() })
         break
       case 'fileChange':
         add({
